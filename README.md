@@ -1,5 +1,5 @@
 # DAS
-DAS 1.0a4 segments and annotates audio with Conformer, TCN, TweetyNet, and WhisperSeg models.
+DAS 1.0a5 segments and annotates audio with Conformer, TCN, TweetyNet, and WhisperSeg models.
 
 For AI agents using DAS, see the [DAS 1.0 agent guide](DAS_AGENT_GUIDE.md).
 
@@ -9,7 +9,7 @@ For AI agents using DAS, see the [DAS 1.0 agent guide](DAS_AGENT_GUIDE.md).
 ```shell
 conda create -y -n das python=3.12 uv
 conda activate das
-uv pip install "das[gui]==1.0a4"
+uv pip install "das[gui]==1.0a5"
 ```
 
 For development from a source checkout, install the test and docs extras too:

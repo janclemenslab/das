@@ -1,6 +1,6 @@
 project = "DAS"
-release = "1.0a4"
+release = "1.0a5"
 extensions = ["myst_parser"]
 html_theme = "furo"
-html_title = "DAS 1.0a4"
+html_title = "DAS 1.0a5"
 exclude_patterns = ["_build"]

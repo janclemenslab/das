@@ -2,7 +2,7 @@
 
 Run `das` or `das gui` to open the xarray-behave annotation window. Open one audio file and its annotation CSV at a time. The DAS GUI has no recording-folder or project navigation; training can still read a folder of WAV files.
 
-Pass an audio file or ethodrome dataset folder directly with `das gui /path/to/source`. Add `--skip-dialog` to open it without the loading dialog.
+Pass an audio file or ethodrome dataset folder directly with `das /path/to/source`. Add `--skip-dialog` to open it without the loading dialog. Run `das gui --help` to see the available options.
 
 Use **File → Import annotations** to load a CSV or other delimited text table with a header row. The import wizard previews the first 10 rows and lets you select the name, start, and stop columns. Choose seconds or samples for both time columns; samples are zero-based and use the active audio's sample rate. Confirm the mapping, then choose whether to merge with or replace the current annotations.
 

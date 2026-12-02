@@ -876,7 +876,8 @@ def test_gui_launch_opens_dialog_only_for_explicit_config(monkeypatch: pytest.Mo
 
 
 @pytest.mark.parametrize("source", ["recording.wav", "/Volumes/agauneu/#Data/chainingmic/dat/localhost-20260401_162045"])
-def test_gui_cli_passes_source_and_viewer_options(monkeypatch: pytest.MonkeyPatch, source: str):
+@pytest.mark.parametrize("command", [[], ["gui"]])
+def test_gui_cli_passes_source_and_viewer_options(monkeypatch: pytest.MonkeyPatch, source: str, command: list[str]):
     import sys
     from types import ModuleType
 
@@ -886,7 +887,7 @@ def test_gui_cli_passes_source_and_viewer_options(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setitem(sys.modules, "xarray_behave.gui.app", app)
 
     cli.cli_main([
-        "gui", source, "--skip-dialog", "--song-types-string", "pulse,event;sine,segment",
+        *command, source, "--skip-dialog", "--song-types-string", "pulse,event;sine,segment",
         "--spec-freq-min", "100", "--spec-freq-max", "2000",
     ])
 

@@ -192,6 +192,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _HelpOnlyArgumentParser(
         prog="das",
         description="CLI for DAS.",
+        epilog="Use das [source] to launch the GUI and das gui --help for GUI options.",
         allow_abbrev=False,
     )
     subcommands = parser.add_subparsers(dest="command", parser_class=_HelpOnlyArgumentParser)
@@ -337,11 +338,11 @@ def cli_main(argv: list[str] | None = None):
         build_parser().parse_args(raw_argv)
         _print_version()
         return 0
-    if raw_argv[0] == "--config" or raw_argv[0].startswith("--config="):
+    if raw_argv[0] not in _command_descriptions() and raw_argv[0] not in ("-h", "--help"):
         raw_argv.insert(0, "gui")
     config = parse_command_config(raw_argv)
 
-    if raw_argv and raw_argv[0] == "gui":
+    if raw_argv[0] == "gui":
         return _launch_gui(["das", *raw_argv], startup_config=config)
     if config.mode == "train":
         result = train(config, verbose=True)
