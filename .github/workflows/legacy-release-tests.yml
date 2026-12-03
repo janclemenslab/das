@@ -1,6 +1,9 @@
 name: Legacy inference for releases
 
 on:
+  push:
+    branches: [alpha]
+    paths: ['.github/workflows/legacy-release-tests.yml']
   release:
     types: [published]
   workflow_dispatch:
@@ -27,7 +30,6 @@ jobs:
     env:
       DAS_LEGACY_RELEASE_TESTS: "1"
       KERAS_BACKEND: torch
-      NUMBA_CACHE_DIR: ${{ runner.temp }}/numba
       OMP_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@v4

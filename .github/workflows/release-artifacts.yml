@@ -2,6 +2,11 @@ name: Build distributable artifacts
 
 on:
   workflow_dispatch:
+    inputs:
+      gui_ref:
+        description: Optional xarray-behave ref to build alongside DAS
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -36,11 +41,24 @@ jobs:
 
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || format('run-{0}', github.run_number) }}
-      MPLCONFIGDIR: ${{ runner.temp }}/matplotlib
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Check out the selected annotation GUI
+        if: inputs.gui_ref != ''
+        uses: actions/checkout@v4
+        with:
+          repository: janclemenslab/xarray-behave
+          ref: ${{ inputs.gui_ref }}
+          path: xb-source
+
+      - name: Install Linux Qt libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libopengl0
 
       - name: Set up conda
         uses: conda-incubator/setup-miniconda@v3
@@ -53,6 +71,8 @@ jobs:
           auto-activate-base: false
 
       - name: Install build dependencies
+        env:
+          GUI_REF: ${{ inputs.gui_ref }}
         run: |
           conda install -y -n das-release uv
 
@@ -62,8 +82,12 @@ jobs:
             conda run -n das-release uv pip install torch torchaudio torchvision
           fi
 
-          conda run -n das-release uv pip install -e ".[gui]"
-          conda run -n das-release uv pip install pyinstaller
+          gui_args=()
+          if [[ -n "$GUI_REF" ]]; then
+            gui_args+=(-e ./xb-source)
+          fi
+          uv pip install "${gui_args[@]}" -e ".[gui]" pyinstaller
+          uv pip check
 
       - name: Build executable
         run: conda run -n das-release python scripts/build_executable.py ${{ matrix.build_args }}
