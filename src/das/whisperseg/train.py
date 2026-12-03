@@ -587,7 +587,8 @@ def train(
             "whisperseg": checkpoint_payload(merged, tokenizer, checkpoint["global_step"]),
         }, export_path)
         if not save_resumable_checkpoint:
-            # Keep the intermediate weights if exporting fails.
+            # Windows cannot unlink a checkpoint while its tensor storage is memory-mapped.
+            del checkpoint
             os.remove(best_path)
             if not os.listdir(checkpoint_dir):
                 os.rmdir(checkpoint_dir)

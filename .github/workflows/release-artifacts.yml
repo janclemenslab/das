@@ -58,7 +58,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libopengl0
+          sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xkb1 libxkbcommon-x11-0
 
       - name: Set up conda
         uses: conda-incubator/setup-miniconda@v3
@@ -86,7 +86,7 @@ jobs:
           if [[ -n "$GUI_REF" ]]; then
             gui_args+=(-e ./xb-source)
           fi
-          uv pip install "${gui_args[@]}" -e ".[gui]" pyinstaller
+          uv pip install "${gui_args[@]}" -e . pyinstaller
           uv pip check
 
       - name: Build executable

@@ -87,6 +87,11 @@ def build_pyinstaller_args(name: str, onefile: bool, app: bool = False) -> list[
         args.extend(["--icon", str(icon)])
         if sys.platform == "darwin":
             args.extend(["--osx-bundle-identifier", "org.janclemenslab.DAS"])
+    if sys.platform.startswith("linux"):
+        # Conda's pyexpat can require newer symbols than the host's libexpat.
+        expat = Path(sys.base_prefix) / "lib" / "libexpat.so.1"
+        if expat.is_file():
+            args.extend(["--add-binary", f"{expat}{os.pathsep}."])
     for package in COPY_METADATA_PACKAGES:
         args.extend(["--copy-metadata", package])
     for package in COLLECT_DATA_PACKAGES:
