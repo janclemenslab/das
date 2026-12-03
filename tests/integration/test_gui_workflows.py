@@ -9,9 +9,6 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-pytest.importorskip("qtpy")
-pytest.importorskip("magicgui")
-
 from qtpy.QtCore import QThread, Qt
 
 import das.gui_app as gui

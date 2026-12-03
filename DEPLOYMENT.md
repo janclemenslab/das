@@ -6,21 +6,19 @@ Build on the same operating system and CPU architecture that you want to distrib
 
 ## Build
 
-Create a clean release environment, then install DAS with the GUI dependencies and PyInstaller:
+Create a clean release environment and install DAS and PyInstaller.
 
 ```shell
 conda create -y -n das-release -c conda-forge python=3.14 uv
 conda activate das-release
-uv pip install -e ".[gui]"
-uv pip install pyinstaller
+uv pip install -e . pyinstaller
 ```
 
 ### macOS app
 
-Install xarray-behave and build the double-clickable DAS GUI:
+Build and open the double-clickable DAS GUI.
 
 ```shell
-uv pip install xarray-behave
 python scripts/build_executable.py --app
 open dist/DAS.app
 ```

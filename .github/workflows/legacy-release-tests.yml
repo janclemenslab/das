@@ -33,6 +33,13 @@ jobs:
       OMP_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@v4
+      - name: Check out the matching annotation GUI for alpha branch tests
+        if: github.ref == 'refs/heads/alpha'
+        uses: actions/checkout@v4
+        with:
+          repository: janclemenslab/xarray-behave
+          ref: alpha
+          path: xb-source
       - uses: conda-incubator/setup-miniconda@v3
         with:
           miniforge-version: latest
@@ -48,7 +55,12 @@ jobs:
           fi
           uv build --wheel --out-dir "$RUNNER_TEMP/das-wheel"
           wheel=$(find "$RUNNER_TEMP/das-wheel" -name '*.whl' -print -quit)
-          uv pip install "$wheel[legacy]" pytest
+          gui_wheel=()
+          if [[ -d xb-source ]]; then
+            uv build ./xb-source --wheel --out-dir "$RUNNER_TEMP/das-wheel"
+            gui_wheel=("$RUNNER_TEMP"/das-wheel/xarray_behave-*.whl)
+          fi
+          uv pip install "${gui_wheel[@]}" "$wheel[legacy]" pytest
           uv pip check
       - name: Test release checkpoints
         run: python -m pytest -o pythonpath= -q -m legacy_release tests/regression/test_legacy_release.py

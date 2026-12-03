@@ -313,10 +313,8 @@ def parse_command_config(argv: list[str] | None = None) -> Config:
 
 
 def _launch_gui(argv: list[str] | None = None, *, startup_config: Config | None = None):
-    try:
-        from xarray_behave.gui.app import main_das
-    except ImportError as exc:
-        raise RuntimeError("The GUI requires xarray-behave. Install the package with `.[gui]`.") from exc
+    from xarray_behave.gui.app import main_das
+
     parsed = build_parser().parse_args(argv[1:] if argv and len(argv) > 1 else ["gui"])
     return main_das(
         source=parsed.source,

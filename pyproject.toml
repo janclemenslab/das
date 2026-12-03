@@ -21,15 +21,20 @@ dependencies = [
     'peft==0.18.0',
     'zarr>=3.1,<4',
     'lightning',
-
+    'torchmetrics',
+    'tqdm',
     'nnAudio',
     'torch',
     'torchaudio',
+    'magicgui',
+    'xarray-behave>=0.38.0a6',
+    'PySide6>=6.10',
+    'qtpy',
 ]
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-xdist", "pytest-qt", "flit>=3.2,<4"]
-gui = ["magicgui", "xarray-behave>=0.38.0a6", "PySide6>=6.10", "qtpy"]
+gui = []  # Compatibility with existing das[gui] install commands.
 legacy = ["keras~=3.15.1"]
 doc = [
        "sphinx", "furo", "ghp-import",

@@ -55,7 +55,8 @@ jobs:
           else
             uv pip install torch torchaudio torchvision
           fi
-          uv pip install -e ./xb-source -e ".[gui]" pytest pytest-qt
+          uv build ./xb-source --wheel --out-dir "$RUNNER_TEMP/xb-wheel"
+          uv pip install "$RUNNER_TEMP"/xb-wheel/xarray_behave-*.whl -e . pytest pytest-qt
           uv pip check
       - name: Require GUI imports
         run: python -c "from qtpy.QtWidgets import QApplication; import magicgui; import xarray_behave.gui.app"

@@ -13,9 +13,6 @@ import soundfile as sf
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-pytest.importorskip("qtpy")
-pytest.importorskip("magicgui")
-
 from qtpy.QtCore import Qt
 
 import das.gui_app as gui
@@ -44,7 +41,6 @@ def test_gui_import_and_accelerator_exit_cleanly(tmp_path):
 
 @pytest.mark.parametrize("argv", [[], ["gui"], ["gui", "--config", "fly"]])
 def test_cli_opens_annotation_window_and_das_menu(argv, tmp_path):
-    pytest.importorskip("xarray_behave")
     probe = textwrap.dedent("""\
         import sys
         import traceback
@@ -171,7 +167,6 @@ def test_train_and_predict_from_buttons_with_real_processes(qtbot, monkeypatch, 
 
 
 def test_loaded_audio_connects_prediction_dialog_to_annotations(qtbot, monkeypatch, tmp_path):
-    pytest.importorskip("xarray_behave")
     from xarray_behave.gui.app import MainWindow
 
     audio_path = tmp_path / "clip.wav"

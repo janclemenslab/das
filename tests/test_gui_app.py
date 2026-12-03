@@ -14,9 +14,6 @@ import yaml
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-pytest.importorskip("qtpy")
-pytest.importorskip("magicgui")
-
 from qtpy.QtCore import QEvent, QObject, QPoint, Qt
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtWidgets import QDialog, QGroupBox, QLabel, QLineEdit, QPlainTextEdit, QScrollArea, QTabWidget

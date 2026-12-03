@@ -9,15 +9,15 @@ For AI agents using DAS, see the [DAS 1.0 agent guide](DAS_AGENT_GUIDE.md).
 ```shell
 conda create -y -n das -c conda-forge python=3.14 uv
 conda activate das
-uv pip install "das[gui]==1.0a6"
+uv pip install "das==1.0a6"
 ```
 
-Python 3.14 is the default. DAS also supports Python 3.12 and 3.13. With uv installed, you can also launch directly with `uvx --python 3.14 --from "das[gui]==1.0a6" das`.
+The standard install includes the annotation GUI and the Train and Predict dialogs. Python 3.14 is the default. DAS also supports Python 3.12 and 3.13. With uv installed, you can also launch directly with `uvx --python 3.14 --from "das==1.0a6" das`.
 
-For development from a source checkout, install the test and docs extras too:
+For development with the two alpha checkouts side by side, run this from `das.alpha` to install both packages and the DAS test and docs extras:
 
 ```shell
-uv pip install -e ".[dev,gui,doc]"
+uv pip install -e ../xarray-behave.alpha -e ".[dev,doc]"
 ```
 
 When upgrading PyTorch in an environment that also has torchvision installed, upgrade them together:
@@ -102,7 +102,7 @@ das train \
   --output-dir /path/to/run
 ```
 
-For compatibility with legacy model architectures and `.keras` exports, install `das[gui,legacy]`. The extra uses Keras with the existing PyTorch runtime. Pass the `.h5` or `.keras` file or the shared trunk path to `--checkpoint` and keep the parameters YAML next to the model:
+For compatibility with legacy model architectures and `.keras` exports, install `das[legacy]`. The extra uses Keras with the existing PyTorch runtime. Pass the `.h5` or `.keras` file or the shared trunk path to `--checkpoint` and keep the parameters YAML next to the model:
 
 ```shell
 das predict \

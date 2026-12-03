@@ -8,7 +8,7 @@ Use **File → Import annotations** to load a CSV or other delimited text table 
 
 Use **DAS → Train** to select a WAV folder or an existing DAS training dataset, choose the model, and set training options. The dialog includes the segment hysteresis thresholds, event threshold and spacing, and manual postprocessing controls. WhisperSeg accepts a local DAS `.ckpt` or a named AER starting model. Training checkpoints resume automatically through the same Initial model field.
 
-Use **DAS → Predict** to select a DAS `.ckpt` or a legacy model with adjacent YAML parameters. Install `das[gui,legacy]` to enable Keras compatibility for `.keras` checkpoints and older architectures. The dialog exposes detection, postprocessing, and evaluation controls. Predictions appear in the current annotation view for review and can be saved as CSV.
+Use **DAS → Predict** to select a DAS `.ckpt` or a legacy model with adjacent YAML parameters. Install `das[legacy]` to enable Keras compatibility for `.keras` checkpoints and older architectures. The dialog exposes detection, postprocessing, and evaluation controls. Predictions appear in the current annotation view for review and can be saved as CSV.
 
 **DAS → Export training package...** collects the saved audio and annotations from a folder into one HDF5 file for native DAS training. Save any pending annotation edits first. Choose **files** to keep entire recordings in a single split, or **samples** to divide each recording chronologically. Copy the file to the cluster and run:
 
