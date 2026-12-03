@@ -25,7 +25,6 @@ jobs:
       QT_API: pyside6
       PYTEST_QT_API: pyside6
       QT_QPA_PLATFORM: offscreen
-      MPLBACKEND: Agg
       PYTHONFAULTHANDLER: "1"
     steps:
       - uses: actions/checkout@v4
