@@ -1,6 +1,8 @@
 name: Build distributable artifacts
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       gui_ref:
@@ -86,7 +88,7 @@ jobs:
           if [[ -n "$GUI_REF" ]]; then
             gui_args+=(-e ./xb-source)
           fi
-          uv pip install "${gui_args[@]}" -e . pyinstaller
+          uv pip install "${gui_args[@]}" -e ".[gui]" pyinstaller
           uv pip check
 
       - name: Build executable
@@ -127,6 +129,7 @@ jobs:
               ;;
           esac
 
+          du -sh dist/"${{ runner.os == 'macOS' && 'DAS.app' || 'das' }}" "$archive" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "artifact_name=$artifact_name" >> "$GITHUB_OUTPUT"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
 
