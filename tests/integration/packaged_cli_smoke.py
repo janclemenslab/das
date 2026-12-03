@@ -43,7 +43,7 @@ def main():
     assert f"DAS {version('das')}" in run("version", ["version"])
     assert yaml.safe_load(run("train-config", ["train", "--config", "fly", "--print-config"]))["mode"] == "train"
     assert yaml.safe_load(run("predict-config", ["predict", "--print-config"]))["mode"] == "predict"
-    assert "Launch the GUI." in run("gui-help", ["gui", "--help"])
+    assert "--skip-dialog" in run("gui-help", ["gui", "--help"])
     run("convert-legacy-help", ["convert-legacy", "--help"])
     run("invalid-option", ["train", "--unknown-option"], 2)
     run("missing-recording", ["missing-recording.wav", "--skip-dialog"], 1)
