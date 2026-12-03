@@ -6,6 +6,7 @@ import soundfile as sf
 import torch
 
 import das.cli as main
+from das.data.training_package import export_training_package
 
 
 pytestmark = [pytest.mark.integration]
@@ -46,17 +47,26 @@ def _make_flat_audio_dir(root: Path) -> None:
         )
 
 
-def test_tcn_cli_train_evaluate_predict_roundtrip(tmp_path: Path):
+@pytest.mark.parametrize("packaged", [False, True], ids=["recordings", "cluster-package"])
+def test_tcn_cli_train_evaluate_predict_roundtrip(tmp_path: Path, packaged):
     dataset_dir = tmp_path / "audio"
     output_dir = tmp_path / "run"
     predictions_dir = tmp_path / "predictions"
     _make_flat_audio_dir(dataset_dir)
 
+    training_source = dataset_dir
+    if packaged:
+        export = export_training_package(dataset_dir, tmp_path / "training.h5", split_by="files", seed=17)
+        cluster = tmp_path / "cluster"
+        cluster.mkdir()
+        training_source = export.rename(cluster / export.name)
+        dataset_dir = dataset_dir.rename(tmp_path / "relocated-originals")
+
     checkpoint_path = main.cli_main(
         [
             "train",
             "--data-dir",
-            str(dataset_dir),
+            str(training_source),
             "--output-dir",
             str(output_dir),
             "--batch-size=2",
@@ -79,6 +89,9 @@ def test_tcn_cli_train_evaluate_predict_roundtrip(tmp_path: Path):
         ]
     )
 
+    if packaged:
+        metrics = next(output_dir.rglob("metrics.csv"))
+        assert "test_loss" in metrics.read_text()
     assert Path(checkpoint_path).exists()
     assert (output_dir / "logs").exists()
     checkpoint = torch.load(checkpoint_path, map_location="cpu")

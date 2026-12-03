@@ -1,6 +1,6 @@
 # SongExplorer-style raw waveform ResNet + Conformer experiment.
 mode: train
-data_dir: /Users/janc/data/Stern2017/dat.annotated
+data_dir: ./annotated-audio
 output_dir: ./runs/stern2017-conformer-conv-resnet
 checkpoint_prefix: stern2017-conv-resnet
 
@@ -41,4 +41,3 @@ seed: 0
 fill_gap_ms: 2.0
 min_syllable_ms: 2.0
 syllable_tolerance_ms: 10.0
-tune_postprocessing: false

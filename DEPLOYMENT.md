@@ -12,7 +12,7 @@ Create a clean release environment, then install DAS with the GUI dependencies a
 conda create -y -n das-release -c conda-forge python=3.14 uv
 conda activate das-release
 uv pip install -e ".[gui]"
-uv pip install nnAudio pyinstaller
+uv pip install pyinstaller
 ```
 
 ### macOS app
@@ -97,7 +97,7 @@ Publishing a GitHub release runs the same workflow. It builds and smoke-tests pl
 - `windows-x86_64` on `windows-2022`
 - `macos-arm64` on `macos-15` (`DAS.app`)
 
-Linux and Windows release builds preinstall CPU-only PyTorch wheels before installing DAS. This keeps the release artifacts smaller and avoids bundling CUDA libraries into the default downloads.
+Release builds exercise CLI training and prediction, then check GUI startup both with an empty workspace and with a recording. Linux and Windows release builds preinstall CPU-only PyTorch wheels before installing DAS. This keeps the release artifacts smaller and avoids bundling CUDA libraries into the default downloads.
 
 ## Caveats
 

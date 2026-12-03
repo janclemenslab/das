@@ -1,10 +1,10 @@
 # Using DAS 1.0 with an AI agent
 
-Use this guide for the DAS 1.0 CLI and Python API. Confirm the installed version with `das version` and inspect current options with `das train --help` or `das predict --help`. The examples below target the 1.0a1 interface in this repository.
+Use this guide for the DAS 1.0 CLI and Python API. Confirm the installed version with `das version` and inspect current options with `das train --help` or `das predict --help`.
 
 ## Before running anything
 
-1. Ask for the task (train, predict, or evaluate), the audio location, and whether annotations already exist. For WhisperSeg training, also ask for a **DAS WhisperSeg `.ckpt`** initial model.
+1. Ask for the task (train, predict, or evaluate), the audio location, and whether annotations already exist. For WhisperSeg training, select a DAS WhisperSeg checkpoint or a named WhisperSeg-AER model.
 2. Inspect a few audio files for sample rate, duration, and channels. Inspect the annotation names, segment durations, and a spectrogram before choosing frequency or time settings. Do not infer the call band from the species name alone.
 3. Keep training, validation, and test recordings separate when possible. Do not put predictions into the ground-truth folder unless the user wants that. Review a few predicted clips and errors before processing the full collection.
 
@@ -25,9 +25,9 @@ Times are seconds. A point event has equal start and stop times. If only part of
 | General labeled segments, no pretrained checkpoint | Default mel + Conformer | Simple general-purpose DAS 1.0 baseline. |
 | Brief pulses or point events, especially fly song | `fly-pulse` (or `fly` for both pulse and sine) | Native waveform/TCN models provide fine timing; `fly-pulse` selects only the `pulse` label. |
 | Zebra finch syllables | `zebra-finch`; compare `tweetynet` if useful | Existing task presets avoid guessing architecture settings. |
-| Animal vocal activity with an existing DAS WhisperSeg checkpoint | WhisperSeg | Fine-tune a pretrained segmenter; it needs more compute and a `.ckpt` initial model. |
+| Animal vocal activity | WhisperSeg-AER | Fine-tune a named multispecies model or a local WhisperSeg checkpoint. |
 
-Use validation results and inspected predictions to choose between candidates. WhisperSeg is a segment model; for zero-duration events, start with a native DAS model. AVES2, Perch2, BirdCODE, `das embed`, and the timestamp decoder are **not included in 1.0a1**.
+Use validation results and inspected predictions to choose between candidates. WhisperSeg is a segment model; for zero-duration events, start with a native DAS model.
 
 ## Train, predict, evaluate
 

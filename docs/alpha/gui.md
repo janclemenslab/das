@@ -10,4 +10,12 @@ Use **DAS → Train** to select a WAV folder or an existing DAS training dataset
 
 Use **DAS → Predict** to select a DAS `.ckpt` or a legacy model with adjacent YAML parameters. Install `das[gui,legacy]` to enable Keras compatibility for `.keras` checkpoints and older architectures. The dialog exposes detection, postprocessing, and evaluation controls. Predictions appear in the current annotation view for review and can be saved as CSV.
 
-Choose **File → Open etho folder** to open ethodrome recordings; use **File → Save dataset** to save one in Zarr format. **DAS → Make dataset for training** builds a train/validation/test `.npy` dataset from an annotated audio folder. **File → Load dataset** opens an existing dataset.
+**DAS → Export training package...** collects the saved audio and annotations from a folder into one HDF5 file for native DAS training. Save any pending annotation edits first. Choose **files** to keep entire recordings in a single split, or **samples** to divide each recording chronologically. Copy the file to the cluster and run:
+
+```shell
+das train --data-dir training.h5 --output-dir run --config fly
+```
+
+The package contains waveforms, dense targets, sample rates, class names and the train, validation and test splits. Empty validation or test splits are omitted. WhisperSeg-AER takes audio files with paired CSV or JSON labels.
+
+**File → Open etho folder** loads ethodrome recordings. **File → Save dataset** and **File → Load dataset** save and open GUI recordings in zipped Zarr format 3.

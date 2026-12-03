@@ -350,17 +350,10 @@ def _syllable_classification_summary(
     if dataset is None or not hasattr(dataset, "annotation_files"):
         raise ValueError("Syllable evaluation requires a dataset with annotation files.")
 
-    non_noise_labels = [str(name) for name in class_names[1:]]
-    matrix_labels = non_noise_labels + [SYLLABLE_NONE_LABEL]
-
     chunk_probabilities, _ = _collect_supervised_chunk_outputs(model=model, dataloader=dataloader, device=device)
     file_probabilities = _stitch_chunk_probabilities_by_file(dataset, chunk_probabilities)
 
-    y_true: list[str] = []
-    y_pred: list[str] = []
-    total_edits = 0
-    total_reference_tokens = 0
-
+    pairs = []
     annotation_sources = getattr(dataset, "annotations", None) or dataset.annotation_files
     for annotation_file, probabilities in zip(annotation_sources, file_probabilities, strict=True):
         reference_syllables = load_reference_syllables(annotation_file=annotation_file, class_names=class_names)
@@ -374,50 +367,10 @@ def _syllable_classification_summary(
             segment_threshold_low=segment_threshold_low,
             segment_threshold_high=segment_threshold_high,
         )
-        reference_sequence = [syllable["name"] for syllable in reference_syllables]
-        predicted_sequence = [syllable["name"] for syllable in predicted_syllables]
-        total_edits += _levenshtein_distance(reference_sequence, predicted_sequence)
-        total_reference_tokens += len(reference_sequence)
-
-        matched_pairs = _match_syllables(
-            reference_syllables=reference_syllables,
-            predicted_syllables=predicted_syllables,
-            tolerance_seconds=tolerance_seconds,
-        )
-        matched_reference = {reference_idx for reference_idx, _ in matched_pairs}
-        matched_predictions = {prediction_idx for _, prediction_idx in matched_pairs}
-
-        for reference_idx, prediction_idx in matched_pairs:
-            y_true.append(reference_syllables[reference_idx]["name"])
-            y_pred.append(predicted_syllables[prediction_idx]["name"])
-        for reference_idx, syllable in enumerate(reference_syllables):
-            if reference_idx not in matched_reference:
-                y_true.append(syllable["name"])
-                y_pred.append(SYLLABLE_NONE_LABEL)
-        for prediction_idx, syllable in enumerate(predicted_syllables):
-            if prediction_idx not in matched_predictions:
-                y_true.append(SYLLABLE_NONE_LABEL)
-                y_pred.append(syllable["name"])
-
-    matrix = (
-        confusion_matrix(y_true, y_pred, labels=matrix_labels)
-        if y_true
-        else np.zeros((len(matrix_labels), len(matrix_labels)), dtype=np.int64)
+        pairs.append((reference_syllables, predicted_syllables))
+    return syllable_classification_summary_from_syllable_pairs(
+        syllable_pairs=pairs, class_names=class_names, tolerance_seconds=tolerance_seconds
     )
-    matrix = _normalize_confusion_matrix_by_support(matrix)
-    report = (
-        classification_report(
-            y_true,
-            y_pred,
-            labels=non_noise_labels,
-            target_names=non_noise_labels,
-            zero_division=0,
-        )
-        if y_true
-        else ""
-    )
-    wer = 0.0 if total_reference_tokens == 0 and total_edits == 0 else float(total_edits) / float(total_reference_tokens or 1)
-    return matrix, report, wer
 
 
 def _syllable_classification_summary_from_files(

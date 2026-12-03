@@ -1,4 +1,4 @@
-"""Run GUI startup checks in a desktop session (or under xvfb-run on Linux)."""
+"""Check standalone GUI startup on a desktop or with QT_QPA_PLATFORM=offscreen."""
 
 import json
 import os
@@ -22,6 +22,8 @@ def main():
     for key in ("PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
                 "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QT_QPA_PLATFORM", "QT_API"):
         env.pop(key, None)
+    if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        env["QT_QPA_PLATFORM"] = "offscreen"
     if sys.platform == "win32":
         windows = Path(os.environ["SystemRoot"])
         env["PATH"] = os.pathsep.join(map(str, (windows / "System32", windows, windows / "System32/Wbem")))

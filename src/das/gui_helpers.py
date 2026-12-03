@@ -7,13 +7,14 @@ from pathlib import Path
 from typing import Literal
 
 from .config import Config, format_config_yaml, load_yaml_config_mapping, save_config
+from .data.training_store import training_store_info
 from .data.audio_dir import (
     _audio_files_from_filepath_annotations,
     _collect_annotations_for_audio,
     _drop_annotation_boundary_rows,
     _read_annotation_tables,
     audio_file_info,
-    reject_legacy_npy_dir,
+    iter_audio_candidate_paths,
 )
 
 FRONTEND_OPTIONS = ["raw", "stft", "mel", "conv", "conv_resnet", "whisperseg"]
@@ -789,22 +790,21 @@ def describe_dataset_path(data_dir: str) -> dict[str, object]:
     root = Path(data_dir_value).expanduser()
     if not root.exists():
         return {"status": "error", "error": f"Data path '{root}' does not exist."}
-    if not root.is_dir():
-        return {"status": "error", "error": f"Data path '{root}' is not a directory."}
-
-    try:
-        reject_legacy_npy_dir(root)
-    except ValueError as exc:
-        return {"status": "error", "error": str(exc)}
+    info = training_store_info(root)
+    if info is not None:
+        attrs, splits = info
+        return {"status": "ok", "dataset_type": "training_store", "path": str(root),
+                "classes": attrs["class_names"], "splits": list(splits)}
 
     audio_file_count = 0
     annotated_audio_file_count = 0
     total_duration_seconds = 0.0
     class_counts: Counter[str] = Counter()
     annotation_errors: list[str] = []
-    annotation_files = sorted(path for path in root.rglob("*") if path.suffix.lower() in {".csv", ".json"})
+    candidates = iter_audio_candidate_paths(root)
+    annotation_files = [path for path in candidates if path.suffix.lower() in {".csv", ".json"}]
     annotation_tables = _read_annotation_tables(annotation_files)
-    audio_paths = [*sorted(root.rglob("*")), *_audio_files_from_filepath_annotations(annotation_tables)]
+    audio_paths = [*candidates, *_audio_files_from_filepath_annotations(annotation_tables)]
     seen_audio_paths = set()
     annotation_file_sources = set()
 

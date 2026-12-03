@@ -67,7 +67,7 @@ def _write_legacy_store_fixture(
             class_names=["noise", "song"], class_types=["segment", "segment"],
             samplerate_x_Hz=samplerate, samplerate_y_Hz=samplerate,
         )
-        for split, samples in {"train": 128, "val": 64, "test": 64}.items():
+        for split, samples in {"train": 128, "val": 64}.items():
             group = store.create_group(split)
             shape = (samples,) if channels == 1 else (samples, channels)
             group.create_dataset("x", data=np.zeros(shape, dtype=np.float16))
@@ -785,7 +785,7 @@ def test_config_rejects_whisperseg_decoder_without_whisperseg_encoder():
         Config(decoder_type="whisperseg").validate()
 
 
-@pytest.mark.parametrize("field, value", [("encoder_type", "aves2"), ("decoder_type", "timestamp")])
+@pytest.mark.parametrize("field, value", [("encoder_type", "unknown"), ("decoder_type", "timestamp")])
 def test_config_rejects_removed_model_options(field: str, value: str):
     with pytest.raises(ValueError, match=f"Unsupported {field}"):
         Config(**{field: value}).validate()
@@ -2103,18 +2103,6 @@ def test_predict_uses_checkpoint_metadata_and_predict_config(
     output = capsys.readouterr().out
     assert "Prediction summary:" in output
     assert "Total instances: 0" in output
-
-
-@pytest.mark.parametrize("command", [api.train, api.predict, api.evaluate])
-def test_rejects_legacy_npy_dataset_folders(tmp_path: Path, command):
-    train_dir = tmp_path / "train"
-    train_dir.mkdir()
-    (tmp_path / "attrs.npy").touch()
-    (train_dir / "x.npy").touch()
-    (train_dir / "y.npy").touch()
-
-    with pytest.raises(ValueError, match=r"no longer supports legacy \.npy dataset folders"):
-        command(data_dir=str(tmp_path), checkpoint="model.ckpt", output_dir=str(tmp_path / "output"))
 
 
 def test_predict_accepts_raw_audio_and_returns_annotations(monkeypatch: pytest.MonkeyPatch, capsys):

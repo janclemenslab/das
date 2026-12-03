@@ -63,7 +63,7 @@ jobs:
           fi
 
           conda run -n das-release uv pip install -e ".[gui]"
-          conda run -n das-release uv pip install nnAudio pyinstaller
+          conda run -n das-release uv pip install pyinstaller
 
       - name: Build executable
         run: conda run -n das-release python scripts/build_executable.py ${{ matrix.build_args }}
@@ -72,6 +72,13 @@ jobs:
         run: >-
           conda run -n das-release python tests/integration/packaged_cli_smoke.py
           "${{ matrix.executable }}" "$RUNNER_TEMP/packaged-cli"
+
+      - name: Smoke-test annotation GUI startup
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: >-
+          conda run -n das-release python tests/integration/packaged_gui_smoke.py
+          "${{ matrix.executable }}" "$RUNNER_TEMP/packaged-gui"
 
       - name: Package artifact
         id: package

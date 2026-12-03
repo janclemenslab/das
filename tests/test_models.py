@@ -31,13 +31,6 @@ from das.models.frontends import (
 )
 
 
-def _require_combo(frontend: str, encoder: str) -> None:
-    if frontend in {"mel", "stft"}:
-        pytest.importorskip("nnAudio")
-    if encoder == "conformer":
-        pytest.importorskip("torchaudio")
-
-
 def _frontend_config(frontend: str):
     if frontend == "raw":
         return RawFrontendConfig(num_channels=8)
@@ -298,7 +291,6 @@ def test_whisperseg_generation_default_is_128():
 
 
 def test_stft_frontend_frequency_bounds_limit_output_bins():
-    pytest.importorskip("nnAudio")
 
     frontend = build_frontend(
         STFTFrontendConfig(num_channels=8, kernel_size=8, hop_seconds=0.001, fmin=1000.0, fmax=3000.0),
@@ -313,7 +305,6 @@ def test_stft_frontend_frequency_bounds_limit_output_bins():
     list(itertools.product(("raw", "stft", "mel", "conv"), ("conformer", "tcn"), ("linear", "lstm", "conv", "attention"))),
 )
 def test_model_construction(frontend: str, encoder: str, decoder: str):
-    _require_combo(frontend, encoder)
     model = DASModel(
         num_classes=4,
         sr=32_000,
@@ -323,7 +314,6 @@ def test_model_construction(frontend: str, encoder: str, decoder: str):
 
 
 def test_forward_waveform_mel_conformer_linear():
-    _require_combo("mel", "conformer")
     model = DASModel(
         num_classes=4,
         sr=32_000,
@@ -340,7 +330,6 @@ def test_forward_waveform_mel_conformer_linear():
 
 
 def test_forward_waveform_stft_tcn_conv():
-    _require_combo("stft", "tcn")
     model = DASModel(
         num_classes=4,
         sr=32_000,
@@ -357,7 +346,6 @@ def test_forward_waveform_stft_tcn_conv():
 
 
 def test_forward_precomputed_raw_conformer_lstm():
-    _require_combo("raw", "conformer")
     model = DASModel(
         num_classes=4,
         sr=32_000,
@@ -401,7 +389,6 @@ def test_forward_precomputed_raw_tweetynet_linear():
 
 
 def test_training_step_with_one_hot_targets_and_time_alignment():
-    _require_combo("mel", "conformer")
     model = DASModel(
         num_classes=4,
         sr=32_000,

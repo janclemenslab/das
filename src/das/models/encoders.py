@@ -241,13 +241,6 @@ def serialize_encoder_config(config: EncoderConfig | ResolvedEncoderConfig | Map
     return asdict(normalize_encoder_config(config))
 
 
-def model_hop_seconds(frontend, encoder, *, sr: float) -> float:
-    from .frontends import frontend_hop_seconds
-
-    encoder = normalize_encoder_config(encoder)
-    return frontend_hop_seconds(frontend, sr=sr)
-
-
 def build_encoder(
     config: EncoderConfig | ResolvedEncoderConfig | Mapping[str, object], *, input_dim: int, sr: float | None = None
 ) -> nn.Module:

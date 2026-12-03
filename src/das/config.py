@@ -11,7 +11,7 @@ import yaml
 from .models.decoders import serialize_decoder_config
 from .models.encoders import TcnPadding, serialize_encoder_config
 from .models.frontends import PadMode, serialize_frontend_config
-from .whisperseg.catalog import ASR_MODEL_OPTIONS, MODEL_OPTIONS
+from .whisperseg.catalog import MODEL_OPTIONS
 
 ModeName = Literal["train", "predict", "gui", "convert-legacy"]
 SplitName = Literal["train", "val", "test"]
@@ -174,12 +174,12 @@ def _initial_model_parser(value: str) -> str:
     normalized = str(value).strip()
     if not normalized:
         return ""
-    if normalized in MODEL_OPTIONS or normalized in ASR_MODEL_OPTIONS:
+    if normalized in MODEL_OPTIONS:
         return normalized
     local_path = Path(normalized).expanduser()
     if local_path.is_file() and local_path.suffix == ".ckpt":
         return str(local_path)
-    raise ValueError("initial_model must be a local DAS .ckpt, WhisperSeg-AER model, or Whisper speech model.")
+    raise ValueError("initial_model must be a local WhisperSeg .ckpt or a WhisperSeg-AER model.")
 
 
 def _identity(value):
@@ -280,14 +280,13 @@ class Config:
     )
     checkpoint: str = _config_field(
         "",
-        help="DAS .ckpt, legacy H5 or Keras model with YAML parameters, WhisperSeg AER model, "
-        "or Whisper speech transcription with word timestamps. "
-        f"Available names: {', '.join(MODEL_OPTIONS)}, {', '.join(ASR_MODEL_OPTIONS)}.",
+        help="DAS .ckpt, legacy H5 or Keras model with YAML parameters, or WhisperSeg-AER model. "
+        f"Available names: {', '.join(MODEL_OPTIONS)}.",
     )
     initial_model: str = _config_field(
         "",
-        help="Local DAS WhisperSeg .ckpt, WhisperSeg-AER model, or original Whisper with added annotation vocabulary. "
-        f"Available names: {', '.join(MODEL_OPTIONS)}, {', '.join(ASR_MODEL_OPTIONS)}.",
+        help="Local DAS WhisperSeg .ckpt or WhisperSeg-AER model. "
+        f"Available names: {', '.join(MODEL_OPTIONS)}.",
         parser=_initial_model_parser,
         flags=["--initial-model"],
     )
@@ -797,7 +796,6 @@ class Config:
             self.mode == "train"
             and self.encoder_type == "whisperseg"
             and self.initial_model not in MODEL_OPTIONS
-            and self.initial_model not in ASR_MODEL_OPTIONS
             and Path(self.initial_model).suffix != ".ckpt"
         ):
             raise ValueError("WhisperSeg training requires a DAS .ckpt or WhisperSeg AER initial_model.")
@@ -858,10 +856,6 @@ class Config:
         if self.mode == "train" and not self.output_dir:
             raise ValueError("Provide output_dir for training.")
         if self.mode == "predict":
-            if self.checkpoint.startswith("whisper:") and self.checkpoint not in ASR_MODEL_OPTIONS:
-                raise ValueError(f"Unknown Whisper speech model: {self.checkpoint}")
-            if self.checkpoint in ASR_MODEL_OPTIONS and self.evaluate:
-                raise ValueError("Segmentation evaluation is not supported for speech transcription.")
             if self.checkpoint.startswith("whisperseg-aer:") and self.checkpoint not in MODEL_OPTIONS:
                 raise ValueError(f"Unknown WhisperSeg AER model: {self.checkpoint}")
             if not self.checkpoint:

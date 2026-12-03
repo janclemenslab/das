@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from transformers import WhisperConfig, WhisperForConditionalGeneration
 
 from das.cli import parse_command_config
 from das.whisperseg.train import WhisperSegLightningModule
@@ -9,8 +10,12 @@ from das.whisperseg.train import WhisperSegLightningModule
 
 @pytest.mark.parametrize("freeze,after", [(True, 0), (True, 1), (True, 2), (True, 3), (False, 2)])
 @pytest.mark.parametrize("method", ["full", "lora"])
-def test_encoder_updates_only_after_scheduled_epochs(tiny_whisper_speech_model, freeze, after, method):
-    model, _ = tiny_whisper_speech_model
+def test_encoder_updates_only_after_scheduled_epochs(freeze, after, method):
+    model = WhisperForConditionalGeneration(WhisperConfig(
+        vocab_size=32, d_model=8, encoder_layers=1, decoder_layers=1,
+        encoder_attention_heads=2, decoder_attention_heads=2, encoder_ffn_dim=16, decoder_ffn_dim=16,
+        max_source_positions=64, max_target_positions=32, pad_token_id=0,
+    ))
     module = WhisperSegLightningModule(
         model, learning_rate=0.01, weight_decay=0.01, linear_lr_schedule=False,
         warmup_steps=0, reduce_lr=False, reduce_lr_patience=2, reduce_lr_factor=0.5,
@@ -38,7 +43,7 @@ def test_encoder_updates_only_after_scheduled_epochs(tiny_whisper_speech_model, 
 def test_unfreeze_epoch_cli_and_validation():
     config = parse_command_config([
         "train", "--data-dir", "audio", "--output-dir", "run", "--encoder", "whisperseg",
-        "--initial-model", "whisper:large", "--whisperseg-training-method", "full",
+        "--initial-model", "whisperseg-aer:small-ms", "--whisperseg-training-method", "full",
         "--freeze-encoder", "--unfreeze-encoder-after", "3",
     ])
     assert config.unfreeze_encoder_after == 3

@@ -1,11 +1,7 @@
-"""Published WhisperSeg AER checkpoints and Whisper speech models available in DAS."""
+"""Published WhisperSeg-AER checkpoints available in DAS."""
 
 MODEL_REPO = "DAS-DeepAudioSegmenter/whisperseg-aer"
 
-# Original speech models retain their full vocabulary when trained on DAS annotations.
-ASR_MODEL_OPTIONS = {
-    "whisper:large": ("Whisper Large · speech transcription · FP16", "openai/whisper-large"),
-}
 MODEL_OPTIONS = {
     "whisperseg-aer:tiny-ms": ("WhisperSeg-AER · Tiny", "whisperseg-tiny-ms-cmp-fp16.ckpt"),
     "whisperseg-aer:small-ms": ("WhisperSeg-AER · Small", "whisperseg-small-ms-cmp-fp16.ckpt"),

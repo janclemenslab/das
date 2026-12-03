@@ -17,7 +17,101 @@ import soundfile as sf
 import torch
 from scipy.signal import resample_poly
 
-import nightingale_encoder_benchmark as benchmark
+DEVICE = torch.device('mps')
+
+
+def save_json(path, value):
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(value, indent=2) + '\n')
+    temporary.replace(path)
+
+
+def labels_at(times, truth):
+    ordered = np.asarray(sorted(truth), dtype=float)
+    indexes = np.searchsorted(ordered[:, 0], times, side='right') - 1
+    ends = np.maximum.accumulate(ordered[:, 1])
+    return ((indexes >= 0) & (times < ends[indexes.clip(0)])).astype(np.int64)
+
+
+def intervals(mask, hop, duration):
+    changes = np.diff(np.pad(np.asarray(mask, dtype=np.int8), (1, 1)))
+    starts = np.flatnonzero(changes == 1) * hop
+    stops = np.minimum(np.flatnonzero(changes == -1) * hop, duration)
+    return list(zip(starts.tolist(), stops.tolist(), strict=True))
+
+
+def clipped_truth(truth, start, stop):
+    return [(max(on, start), min(off, stop)) for on, off in truth if off > start and on < stop]
+
+
+def evaluate(records, threshold, metrics, validation=False):
+    pairs, frame_totals, files = [], np.zeros(3, dtype=np.int64), []
+    for record in records:
+        active = record['probabilities'] >= threshold
+        truth = record['truth']
+        if validation:
+            active &= record['validation_mask']
+            truth = clipped_truth(truth, record['validation_start'], record['duration'])
+        predicted = intervals(active, record['hop'], record['duration'])
+        counts = metrics.frame_counts(predicted, truth, record['duration'])
+        pairs.append((predicted, truth))
+        frame_totals += counts
+        scores = metrics.event_metrics([(predicted, truth)])
+        metrics.add_frame_metrics(scores, counts)
+        files.append(dict(file=record['name'], metrics=scores, predicted=predicted))
+    scores = metrics.event_metrics(pairs)
+    metrics.add_frame_metrics(scores, frame_totals)
+    return dict(threshold=threshold, metrics=scores, files=files)
+
+
+def calibrate(records, metrics):
+    rows = []
+    for threshold in np.linspace(0.05, 0.95, 19):
+        matched = predicted_count = truth_count = 0
+        for record in records:
+            predicted = intervals((record['probabilities'] >= threshold) & record['validation_mask'],
+                                  record['hop'], record['duration'])
+            truth = clipped_truth(record['truth'], record['validation_start'], record['duration'])
+            matched += len(metrics.match_intervals(predicted, truth, iou_threshold=0.5))
+            predicted_count += len(predicted)
+            truth_count += len(truth)
+        rows.append(dict(threshold=float(threshold), iou_f1=2 * matched / max(1, predicted_count + truth_count)))
+    best = max(rows, key=lambda row: (row['iou_f1'], -abs(row['threshold'] - 0.5)))
+    return best['threshold'], rows
+
+
+def fit_decoder(x, y):
+    """Same balanced L2 logistic objective as sklearn C=1, optimized on MPS."""
+    features = torch.as_tensor(x, dtype=torch.float32, device=DEVICE)
+    target = torch.as_tensor(y, dtype=torch.float32, device=DEVICE)
+    scale = features.std(dim=0, correction=0)
+    scale = torch.where(scale > 0, scale, 1)
+    features = features / scale
+    positives = target.sum()
+    assert 0 < positives < len(y)
+    balance = torch.where(target.bool(), len(y) / (2 * positives), len(y) / (2 * (len(y) - positives)))
+    weight = torch.zeros(features.shape[1], device=DEVICE, requires_grad=True)
+    optimizer = torch.optim.LBFGS([weight], max_iter=1000, tolerance_grad=1e-5,
+                                 tolerance_change=1e-9, line_search_fn='strong_wolfe')
+
+    def closure():
+        optimizer.zero_grad(set_to_none=True)
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(features @ weight, target, weight=balance)
+        loss = loss + weight.square().sum() / (2 * len(y))
+        loss.backward()
+        return loss
+
+    optimizer.step(closure)
+    loss = float(closure().detach())
+    gradient = float(weight.grad.abs().max())
+    assert np.isfinite(loss) and gradient < 5e-4, (loss, gradient)
+    return (weight / scale).detach(), dict(iterations=optimizer.state[weight]['n_iter'],
+                                         loss=loss, gradient_max=gradient)
+
+
+@torch.no_grad()
+def probabilities(features, weights):
+    return (torch.as_tensor(np.asarray(features), dtype=torch.float32, device=DEVICE) @ weights).sigmoid().cpu().numpy()
 
 
 class Segmenter(torch.nn.Module):
@@ -60,7 +154,7 @@ def extract(wav, encoder, metadata, output):
                     status = dict(stage='embedding', device='mps', recording=wav.name,
                                   windows=index + 1, total_windows=int(np.ceil(info.frames / window_samples)),
                                   elapsed_seconds=time.monotonic() - started)
-                    benchmark.save_json(output / 'status.json', status)
+                    save_json(output / 'status.json', status)
                     print(json.dumps(status), flush=True)
         features.flush()
         del features
@@ -72,7 +166,7 @@ def extract(wav, encoder, metadata, output):
     validation_start = np.ceil(boundary / window_seconds) * window_seconds
     centers = np.minimum((np.arange(frames) + 0.5) * hop, info.duration - 1e-6)
     return dict(name=wav.name, features=features, truth=truth, hop=hop, duration=info.duration,
-                labels=benchmark.labels_at(centers, truth), train_mask=starts + window_seconds <= boundary,
+                labels=labels_at(centers, truth), train_mask=starts + window_seconds <= boundary,
                 validation_mask=starts >= validation_start, validation_start=float(validation_start),
                 extraction_seconds=time.monotonic() - started)
 
@@ -109,7 +203,7 @@ def main(root, reference_root):
     verification = dict(python=sys.version, torch=torch.__version__, device='mps', cpu_fallback=False,
                         cases=['training audio 1', 'training audio 2', 'noise', 'silence'],
                         max_absolute_errors=checks, input_shape_checks='passed')
-    benchmark.save_json(output / 'python314-verification.json', verification)
+    save_json(output / 'python314-verification.json', verification)
     print(json.dumps(verification), flush=True)
     base = root.parents[1] / 'scratch/tests'
     train_files = sorted((base / 'nightingale-train').glob('*.wav'))
@@ -123,36 +217,36 @@ def main(root, reference_root):
                     python_version=sys.version, torch_version=torch.__version__)
     if (output / 'protocol.json').exists():
         assert json.loads((output / 'protocol.json').read_text()) == protocol
-    benchmark.save_json(output / 'protocol.json', protocol)
+    save_json(output / 'protocol.json', protocol)
     train = [extract(wav, encoder, metadata, output) for wav in train_files]
     test = [extract(wav, encoder, metadata, output) for wav in test_files]
     assert sum(len(record['truth']) for record in test) == 7362
     del encoder
     gc.collect()
     torch.mps.empty_cache()
-    benchmark.save_json(output / 'status.json', dict(stage='fitting_decoder', device='mps'))
+    save_json(output / 'status.json', dict(stage='fitting_decoder', device='mps'))
     x = np.concatenate([r['features'][r['train_mask']] for r in train])
     y = np.concatenate([r['labels'][r['train_mask']] for r in train])
     fit_started = time.monotonic()
-    weights, fitting = benchmark.fit_decoder(x, y)
+    weights, fitting = fit_decoder(x, y)
     fit_seconds = time.monotonic() - fit_started
     np.savez(output / 'linear_decoder.npz', weights=weights.cpu().numpy(), classes=[0, 1])
     del x
     torch.mps.empty_cache()
     for record in train + test:
-        record['probabilities'] = benchmark.probabilities(record['features'], weights)
+        record['probabilities'] = probabilities(record['features'], weights)
     spec = importlib.util.spec_from_file_location('evaluation_reference', reference_root / 'evaluation_reference.py')
     metrics = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = metrics
     spec.loader.exec_module(metrics)
-    benchmark.save_json(output / 'status.json', dict(stage='validation_threshold_calibration'))
-    threshold, calibration = benchmark.calibrate(train, metrics)
-    benchmark.save_json(output / 'calibration.json', calibration)
-    benchmark.save_json(output / 'validation.json', benchmark.evaluate(train, threshold, metrics, validation=True))
-    fixed = benchmark.evaluate(test, 0.5, metrics)
-    calibrated = benchmark.evaluate(test, threshold, metrics)
-    benchmark.save_json(output / 'test-fixed-0.5.json', fixed)
-    benchmark.save_json(output / 'test-calibrated.json', calibrated)
+    save_json(output / 'status.json', dict(stage='validation_threshold_calibration'))
+    threshold, calibration = calibrate(train, metrics)
+    save_json(output / 'calibration.json', calibration)
+    save_json(output / 'validation.json', evaluate(train, threshold, metrics, validation=True))
+    fixed = evaluate(test, 0.5, metrics)
+    calibrated = evaluate(test, threshold, metrics)
+    save_json(output / 'test-fixed-0.5.json', fixed)
+    save_json(output / 'test-calibrated.json', calibrated)
     encoder = torch.jit.load(str(model_path), map_location='mps').eval()
     segmenter = torch.jit.freeze(torch.jit.script(Segmenter(encoder, weights).eval()))
     waveform = torch.from_numpy(reference['inputs'][0]).to('mps')
@@ -170,8 +264,8 @@ def main(root, reference_root):
                   calibrated_metrics=calibrated['metrics'],
                   validation_start_seconds={r['name']: r['validation_start'] for r in train},
                   extraction_seconds={r['name']: r['extraction_seconds'] for r in train + test})
-    benchmark.save_json(output / 'summary.json', result)
-    benchmark.save_json(output / 'status.json', dict(stage='complete'))
+    save_json(output / 'summary.json', result)
+    save_json(output / 'status.json', dict(stage='complete'))
     print(json.dumps(result, indent=2), flush=True)
 
 

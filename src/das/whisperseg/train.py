@@ -117,7 +117,6 @@ class WhisperSegLightningModule(pl.LightningModule):
             self.model = get_peft_model(self.model, LoraConfig(
                 r=16, lora_alpha=32, lora_dropout=0.0, bias="none",
                 target_modules=r"model\.(?:encoder|decoder)\.layers\.\d+\.(?:(?:self_attn|encoder_attn)\.(?:q_proj|k_proj|v_proj|out_proj)|fc1|fc2)",
-                trainable_token_indices=getattr(self.model.config, "das_annotation_token_ids", None),
             ))
         if freeze_encoder:
             encoder = (self.model.get_base_model() if training_method == "lora" else self.model).model.encoder
@@ -379,11 +378,6 @@ def train(
             encoder_dropout=encoder_dropout,
             decoder_dropout=decoder_dropout,
         )
-    speech = getattr(model.config, "das_whisper_asr", False)
-    if speech:
-        total_spec_columns = model.config.total_spec_columns
-        checkpoint_metadata = dict(checkpoint_metadata or {}, backend="whisper_asr")
-
     train_dataset_folder = resolve_training_data_dir(train_dataset_folder)
     try:
         audio_path_list_train, label_path_list_train = get_audio_and_label_paths(
@@ -417,9 +411,6 @@ def train(
         data_samplerate_hz=options["data_samplerate_hz"],
     )
     model.config.default_segmentation_config = default_config
-    if speech:
-        default_config = {"sr": 16000, "min_frequency": 0, "spec_time_step": 0.01, "frequency_scale": 1.0, "speech": True}
-        model.config.default_segmentation_config = default_config
 
     initial_codebook = {}
     cluster_codebook = model.config.cluster_codebook if resuming else get_cluster_codebook(
@@ -429,10 +420,6 @@ def train(
         include_clusters=include_labels,
     )
     model.config.cluster_codebook = cluster_codebook
-    if speech and not resuming:
-        from ..whisper_asr import add_label_vocabulary
-
-        tokenizer = add_label_vocabulary(model, tokenizer, cluster_codebook)
 
     train_records, val_records, _test_records = build_vocalseg_clip_records(
         audio_path_list_train,
@@ -457,7 +444,6 @@ def train(
             total_spec_columns,
             model.config.species_codebook,
             deterministic=True,
-            speech=speech,
         )
         val_dataloader = DataLoader(
             val_dataset,
@@ -476,7 +462,6 @@ def train(
         options["max_length"],
         total_spec_columns,
         model.config.species_codebook,
-        speech=speech,
     )
 
     train_dataloader = DataLoader(

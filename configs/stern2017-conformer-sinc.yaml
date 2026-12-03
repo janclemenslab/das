@@ -1,6 +1,6 @@
 # Animal2vec-style Sinc filterbank + Conv1d stack + Conformer.
 mode: train
-data_dir: /Users/janc/Library/CloudStorage/Dropbox/Stern2017/dat.annotated
+data_dir: ./annotated-audio
 output_dir: ./runs/stern2017-conformer-sinc
 checkpoint_prefix: stern2017-sinc
 
@@ -41,4 +41,3 @@ seed: 0
 fill_gap_ms: 2.0
 min_syllable_ms: 2.0
 syllable_tolerance_ms: 10.0
-tune_postprocessing: false

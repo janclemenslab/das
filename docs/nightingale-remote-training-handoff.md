@@ -1,35 +1,5 @@
 # Nightingale remote experiments
 
-Updated 2026-09-10. User authorized BirdCODE and AVES2 comparisons on pan.local, followed by Animal2vec training **from scratch** using labeled nightingale audio plus selected dat.raw recordings. No MeerKAT weights, no Hugging Face release. Animal2vec inference should eventually be portable to Python 3.14. The Animal2vec training work is separate from the removed pretrained MeerKAT integration.
-
-User correction: **all model inference and training must use the GPU**. The CPU comparison was stopped at PID 68140. GPU sharing with the existing remote workload is authorized; do not wait indefinitely for that workload. CPU fallback is disabled. All MPS checks passed, the GPU comparison restarted, and the follow-up is active again.
-
-## Remote comparison complete
-
-- Host: `janc@pan.local`, Mac13,1, 32 GB memory.
-- Root: `/Users/janc/segmentation-refits/experiments/nightingale-encoders-20260908`.
-- Comparison process PID 68776 finished successfully; root `status.json` is `complete`. Previous CPU process PID 68140 was stopped and its logs preserved under `cancelled-cpu-run/`. Do not restart the comparison.
-- Runtime: `.venv/bin/python`, Python 3.14.4, torch 2.13.0, torchvision 0.28.0; isolated environment with the base conda environment's remaining packages. MPS for all model work; four CPU threads for supporting work.
-- Runner: `tests/regression/nightingale_encoder_benchmark.py` locally, copied into the remote root. `PYTHONPATH` points to the remote root's `src` snapshot.
-- Inspect `status.json`, `run.log`, `protocol.json`, then `birdcode/summary.json`, `aves2/summary.json`, and root `summary.json` when available. The runner saves features per completed recording and can reuse them after a failure. Do not restart a healthy process.
-- The cancelled CPU run reached 100 windows of the first recording and saved no completed feature arrays. New feature caches are in `features-mps/`.
-- BirdCODE completed and results were collected locally on 2026-09-08 at about 20:47 Berlin time. Runtime 17.1 min; calibrated threshold 0.85, combined event IoU F1 3.01%, frame F1 46.80%, 10 ms collar F1 zero. Per-file event F1: Chimichanga 2.87%, Clipper 3.23%. See local `runs/nightingale-encoders-20260908/results.md` and `birdcode/`. This milestone has been reported; do not repeat it on unchanged heartbeat checks. AVES2 has now also completed.
-- Remote `--gpu-check` passed with CPU fallback disabled. BirdCODE produced `[38, 1024]` and AVES2 `[768]` on MPS; warm window times were 0.687 s and 0.703 s. The GPU logistic decoder matched the sklearn reference within 0.000063 probability. Results are in `gpu-check.json` locally and remotely. Basic label/interval/context checks also pass.
-- Fixed dataset: `/Users/janc/segmentation-refits/scratch/tests/nightingale-train` (five files), `nightingale-test` (two files), 146.87 minutes total. Labels are matching JSON files, all `vocal`.
-- Frozen encoders with the same balanced, scaled, L2 logistic linear decoder, no intercept. Decoder optimization uses PyTorch LBFGS on MPS, matching the original C=1 objective. Last 10% of each training recording is validation; discard contexts crossing its boundary. Validation alone chooses threshold. Metrics reuse `evaluation_reference.py` from the existing multispecies benchmark: event IoU 0.5, 10 ms boundary collar, 1 ms frame grid.
-- BirdCODE: 38 feature frames per five seconds (7.6 Hz), 1024 dimensions. AVES2: 10-second pooled windows with one-second hops (1 Hz), 768 dimensions.
-- The fixed split has Chimichanga CH2 in training and CH1 in test. Report per-file test results and this caveat. Clipper is a separate test recording. Do not silently change comparison membership.
-- Each successful run saves calibrated and fixed-threshold evaluation JSON, decoder weights, a DAS `decoder.ckpt`, and `predict.yaml`. Benchmark uses whole-file contexts; regular chunked DAS inference can differ near chunk boundaries.
-- Local results directory: `runs/nightingale-encoders-20260908`. Copy summaries, evaluations, decoder checkpoints and configs here after completion. Large feature caches can remain remote.
-
-## Completed comparison results
-
-BirdCODE: 17.1 min, calibrated event F1 3.01%, frame F1 46.80%; event F1 2.87% Chimichanga / 3.23% Clipper. AVES2: 86.6 min, event F1 0% on both recordings, frame F1 43.36% overall (42.15% Chimichanga / 45.45% Clipper). Both have 10 ms collar F1 zero. All AVES2 validation thresholds had event F1 zero, so tie-break chose 0.5. Full artifacts are collected locally in `runs/nightingale-encoders-20260908/`; combined report is `results.md`. Retain the cross-channel Chimichanga split caveat. These results have been reported; do not repeat on unchanged heartbeat checks.
-
-## Preserve existing remote work
-
-An unrelated MPS prediction queue was active under parent PID 66177, child PID 67251, with working directory `/Users/janc/tmp/das-conformer-songexplorer`. Inspect current process commands and descendants; these PIDs may change. Do not stop it or change its environment. The user explicitly requires this experiment to use GPU too; share it, and reduce batch size if memory requires. Animal2vec pretraining follows BirdCODE/AVES2, but GPU smoke checks can run now to fix its runtime before continuing.
-
 ## Animal2vec data
 
 - Root: `/Users/janc/segmentation-refits/experiments/nightingale-animal2vec-20260908`.
@@ -46,7 +16,6 @@ An unrelated MPS prediction queue was active under parent PID 66177, child PID 6
 
 **Python 3.14 export and decoder evaluation complete (2026-09-10):** local `scripts/export_nightingale_animal2vec.py`, copied to remote root, exports the completed student checkpoint through the official upstream implementation. Includes per-window layer normalization and mean of all 12 layer results. Fixed input `[1,60000]` at 24 kHz; output `[1,501,768]` for 2.5 seconds. Shape assertions are scripted. Official-vs-export checks passed on two training-audio snippets, noise and silence, including save/reload on MPS. The portable file needs only PyTorch for inference, not fairseq. It is collected locally at `runs/nightingale-encoders-20260908/animal2vec/animal2vec-nightingale.pt` (387,382,150 bytes), with reference arrays and export metadata. Do not publish.
 
-Export recovery: the first Python 3.14 load failed because traced scalar tensor constants were float64; these are now converted to float32 without changing trained weights. A second attempt (PID 82699) crashed in PyTorch 2.13 MPS boolean reduction during TorchScript constant pooling while the per-operation synchronous GPU profiler was enabled. Crash report and failed job/log are preserved as `evaluation-failed-profiler.ips`, `evaluation-job-failed-profiler.json`, and `evaluation-failed-profiler.log`. A bounded Python 3.14 / torch 2.13 diagnostic without the profiler loaded the same file and passed all four MPS reference checks (maximum absolute errors 1.669e-6, 9.239e-7, 1.431e-6, 8.345e-7), with explicit synchronization after forward and no CPU fallback. The evaluator now uses normal GPU execution, as the successful BirdCODE/AVES2 comparison did. Do not re-enable the per-operation profiler in this runtime. The legacy training/export runtime remains unchanged. First float64 failure is preserved in `evaluation-job-failed-torchscript-load.json` and `evaluation-failed-torchscript-load.log`.
 
 **All requested experiment work is complete.** Evaluator PID 82778 and sleep guard 82779 exited after successful evaluation (finished 2026-09-10 00:30:39 Berlin, 396.1 seconds including export checks). `evaluation/status.json` is complete and `evaluation.log` contains zero native Metal errors. All seven feature arrays completed; the decoder used 1,090,677 training frames, fit in 240 LBFGS iterations / 22.5 seconds, maximum gradient 1.34e-5. Validation selected threshold 0.70. Combined test event IoU F1 88.406%, frame F1 93.118%, 10 ms collar F1 70.867%; event precision/recall 82.802% / 94.825%. Per-file event/frame F1: Chimichanga CH1 88.805% / 92.974%, Clipper CH1 87.792% / 93.342%. At fixed threshold 0.5, combined event/frame F1 is 88.530% / 92.297%. Preserve the caveat: Chimichanga CH2 belongs to decoder training, CH1 to test; Clipper is a separate recording. Both test recording groups were entirely excluded from Animal2vec pretraining. No training/comparison/evaluation restart is needed.
 
@@ -94,7 +63,6 @@ Heartbeat `nightingale-encoder-trials-and-animal2vec-training` was paused on 202
 
 ## Verification so far
 
-- Existing encoder integration: 78 focused unit/integration/GUI checks and two AVES2 real CPU/MPS reference checks passed earlier.
 - Benchmark label, interval, and validation-context self-check passed locally and remotely.
 - Both real pretrained encoders produced finite correctly shaped embeddings in the isolated remote runtime before launch.
 - Raw suffix filter, recording groups, SHA-256 matches and no test-group membership passed on the actual inventory.

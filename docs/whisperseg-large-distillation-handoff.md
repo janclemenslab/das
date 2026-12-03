@@ -8,7 +8,7 @@ Started 2026-09-16. The user requested large-model distillation with several Con
 - Local artifacts: `runs/whisperseg-large-distillation-20260916/`.
 - The primary queue controller **65464** and sleep guard **65465** completed successfully after finishing all twelve evaluations. Smallest trainer **41549** and all later evaluation processes exited normally. Current pan.local `status.json` is `complete`; no training or evaluation remains active.
 - Runner: `scripts/whisperseg_large_distillation.py`, copied to the remote root. It waits for the existing smallest student, waits for verified transfers of both middle and largest students from pan.uol, then runs all twelve evaluations on pan.local. After the smallest fit ends, the waiting controller uses no GPU, leaving pan.local free for other work until evaluation. A successful stage is skipped on a subsequent invocation. Failed stages stop the queue; inspect their logs before any recovery.
-- Runtime: the existing `das-conformer` conda environment, PyTorch 2.11.0, Transformers 4.57.1. MPS with CPU fallback disabled. No environment packages were changed. An unrelated BirdCODE workload shares this host; preserve it.
+- Runtime: the existing `das-conformer` conda environment, PyTorch 2.11.0, Transformers 4.57.1. MPS with CPU fallback disabled. No environment packages were changed.
 - The waiting queue retains its `caffeinate -d -i -s -w PID` guard. The old queue controller 41548, conda wrapper 41532 and old guard 41533 have exited; this was an intentional queue handoff, not a failed or restarted training run.
 - Final result, September 24: **3/3 student fits and 12/12 evaluations complete**. Smallest completed 50 epochs (best validation loss **0.7663395401**, epoch 50; **5,733,120 parameters**); see `large-distilled-562k/collection-verified.json`. Largest completed 50 epochs (best validation loss **0.7503854606**, epoch 50; **9,017,728 parameters**); see `large-distilled-4.01m/transfer-verified.json`. Middle completed 49 epochs by early stopping (best validation loss **0.7548543318**, epoch 44; **7,094,528 parameters**); its completion and transfer are recorded in `large-distilled-1.92m/transfer-verified.json`. The 12 evaluations have expected dataset counts and finite metrics; see `runs/whisperseg-large-distillation-20260916/comparison.md`.
 
@@ -71,7 +71,7 @@ Training continued through the earlier hostname-resolution outage without a rest
 
 The existing standalone trainer in `models/das-conformer-multispecies/train_evaluate_hybrid.py` was reused. Additions check token IDs and finite updates, print batch progress, and evaluate both normal Whisper directories and hybrid checkpoints under identical beam/batch settings. Its memory sampler now exits with a failed process.
 
-The smoke found that both shared predictor paths passed float32 features into FP16 Whisper models. `src/das/whisperseg/model.py` now casts features to the model's dtype. Both paths have a regression test in `tests/test_whisperseg_model.py`. Wider-teacher KL/backprop coverage is in `tests/unit/test_large_distillation.py`.
+The smoke found that both shared predictor paths passed float32 features into FP16 Whisper models. `src/das/whisperseg/model.py` now casts features to the model's dtype. Both paths have a regression test in `tests/test_whisperseg_model.py`.
 
 - 19 focused and integration tests passed in `das-conformer`.
 - Three real MPS teacher/student optimization steps passed with finite gradients; warm step times about 0.93 seconds at batch 4.

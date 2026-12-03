@@ -14,7 +14,6 @@ dependencies = [
     'h5py',
     'huggingface_hub',
     'librosa',
-    'silero-vad>=6.2.3,<7',
     'numpy',
     'pyyaml',
     'rich',
@@ -23,13 +22,9 @@ dependencies = [
     'zarr>=3.1,<4',
     'lightning',
 
-    # macOS: standard PyTorch
-    'torch; platform_system == "Darwin"',
-    'torchaudio; platform_system == "Darwin"',
-
-    # Linux/Windows: install from CUDA 13.0 index (pip auto-selects wheel)
-    'torch; platform_system == "Linux" or platform_system == "Windows"',
-    'torchaudio; platform_system == "Linux" or platform_system == "Windows"',
+    'nnAudio',
+    'torch',
+    'torchaudio',
 ]
 
 [project.optional-dependencies]
@@ -52,9 +47,6 @@ das = "das.cli:cli_main"
 requires = ["flit_core >=3.2"]
 build-backend = "flit_core.buildapi"
 
-[tool.pip]
-extra-index-url = "https://download.pytorch.org/whl/cu130"
-
 [tool.pytest.ini_options]
 minversion = "6.0"
 testpaths = ["tests",]
@@ -68,6 +60,8 @@ markers = [
 
 [tool.ruff]
 line-length = 128
+show-fixes = true
+
+[tool.ruff.lint]
 extend-select = ["C4", "NPY", "PD"]
 ignore = ["E501"]
-show-fixes = true

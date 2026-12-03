@@ -58,7 +58,7 @@ annotations = das.predict(
 Prediction writes each annotation CSV next to its audio file by default. Set `output_dir="/path/to/predictions"` to collect them in one directory. Set `output_dir=""`, or pass raw `audio`, to return annotation DataFrames instead of writing prediction CSV files. Training still writes to `./` by default.
 Prediction handles existing output CSV files with `existing_annotations="skip"`, `"overwrite"` (default), or `"merge"`. The CLI equivalent is `--existing-annotations`.
 
-Training reads annotated audio directly and also accepts existing DAS H5 and Zarr training datasets.
+Native training reads annotated audio and prebuilt HDF5 or Zarr datasets. To train on a cluster, choose **DAS → Export training package...**, transfer the resulting file, and run `das train --data-dir training.h5 --output-dir run`.
 
 Minimal CLI:
 
@@ -130,10 +130,6 @@ das train --data-dir /path/to/annotated-audio --encoder whisperseg \
 ```
 
 WhisperSeg training defaults to LoRA on a frozen FP16 backbone with the encoder adapters initially frozen. Use `--whisperseg-training-method full` for FP32 fine-tuning. Predictions use the FP16 AER weights. See the [training recipe](docs/alpha/whisperseg.md). Run `das predict --help` to see all model names. Local DAS `.ckpt` files remain supported; WhisperSeg `.pt` bundles and raw Hugging Face model IDs are unsupported.
-
-For human speech, select **Whisper Large · speech transcription · FP16**, or use `das predict --data-dir /path/to/speech.wav --checkpoint whisper:large`. It retains OpenAI Whisper's full vocabulary and produces editable word annotations with start/end timestamps.
-
-Whisper Large is also a training starting model: `--encoder whisperseg --initial-model whisper:large` retains its full vocabulary and adds tokens for your DAS annotation labels.
 
 For native checkpoints, `das predict` uses the saved chunk length, stride, and class names from the trained model. Legacy DAS models use the saved legacy window size, stride, and class labels from the model params. Evaluation works through `das predict --evaluate`, with optional `--split train|val|test` for split-backed datasets.
 

@@ -1,6 +1,6 @@
 # Long-context sine activity model with 1 ms waveform features.
 mode: train
-data_dir: /Users/janc/data/Stern2017/dat.annotated
+data_dir: ./annotated-audio
 output_dir: ./runs/stern2017-sine-convresnet-long
 checkpoint_prefix: stern2017-sine-convresnet-long
 # The reported run was warm-started with the earlier joint ConvResNet--Conformer
@@ -39,4 +39,3 @@ seed: 0
 fill_gap_ms: 80.0
 min_syllable_ms: 92.0
 syllable_tolerance_ms: 30.0
-tune_postprocessing: false

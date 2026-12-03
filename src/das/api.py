@@ -17,7 +17,7 @@ from lightning.pytorch.loggers import CSVLogger
 from torch.utils.data import DataLoader, Dataset, Subset
 from tqdm.auto import tqdm
 
-from .whisperseg.catalog import ASR_MODEL_OPTIONS, MODEL_OPTIONS, resolve_model_checkpoint
+from .whisperseg.catalog import MODEL_OPTIONS, resolve_model_checkpoint
 from .config import Config, SplitName
 from .data import (
     AudioDirDataModule,
@@ -26,19 +26,16 @@ from .data import (
     load_audio_array,
     resolve_training_data_dir,
 )
-from .data._legacy_arrays import LegacyStoreDataModule
+from .data.training_store import TrainingStoreDataModule, training_store_info
 from .data.audio_dir import (
     _compute_chunk_starts,
     _normalize_chunk,
     _resample_audio_array,
     _resolve_chunk_stride,
-    reject_legacy_npy_dir,
 )
-from .data.legacy_store import is_legacy_store, materialize_legacy_store
 from .das_legacy import is_legacy_model_source, legacy_to_das_model, load_legacy_predictor
 from .models import DASModel
 from .models.frontends import frontend_hop_seconds, normalize_frontend_config
-from .models.encoders import model_hop_seconds
 from . import prediction_results
 from .prediction_results import (
     PredictionEvaluation,
@@ -415,14 +412,6 @@ def _resolve_whisper_device(accelerator: str) -> str:
 
 
 def _whisper_segmenter(config: Config):
-    if _is_whisper_asr_predict_source(config.checkpoint):
-        from .whisper_asr import WhisperTranscriber
-
-        return WhisperTranscriber(
-            ASR_MODEL_OPTIONS[config.checkpoint][1] if config.checkpoint in ASR_MODEL_OPTIONS else config.checkpoint,
-            device=_resolve_whisper_device(str(config.accelerator)),
-        )
-
     from .whisperseg.model import WhisperSegmenter
 
     return WhisperSegmenter(resolve_model_checkpoint(config.checkpoint), device=_resolve_whisper_device(str(config.accelerator)))
@@ -431,14 +420,6 @@ def _whisper_segmenter(config: Config):
 def _whisper_segment_audio(
     segmenter, config: Config, audio, samplerate: int, *, filename: str | None = None, verbose: bool = False
 ) -> pd.DataFrame:
-    if hasattr(segmenter, "transcribe"):
-        normalized_audio = _whisper_normalize_audio_array(audio)
-        if int(samplerate) != segmenter.samplerate:
-            normalized_audio = _resample_raw_audio_array(normalized_audio, int(samplerate), segmenter.samplerate)
-        return segmenter.transcribe(
-            normalized_audio, num_beams=int(config.num_beams), length_penalty=float(config.length_penalty), filename=filename
-        )
-
     frequency_scale = (
         float(config.frequency_scale)
         if config.frequency_scale is not None
@@ -753,11 +734,9 @@ def _predict_whisperseg(
     verbose: bool,
     stop_event: threading.Event | None = None,
 ) -> list[str] | pd.DataFrame:
-    """Shared audio loading and annotation output for WhisperSeg and speech transcription."""
+    """Run WhisperSeg on recordings or in-memory audio and return DAS annotations."""
     if not config.checkpoint:
         raise ValueError("Provide checkpoint for prediction.")
-    if _is_whisper_asr_predict_source(config.checkpoint) and config.evaluate:
-        raise ValueError("Segmentation evaluation is not supported for speech transcription.")
 
     _seed_if_requested(config, verbose=verbose)
     segmenter = _whisper_segmenter(config)
@@ -852,7 +831,7 @@ def _is_whisperseg_predict_checkpoint(source: str) -> bool:
         metadata = _load_checkpoint_metadata(str(path))
     except Exception:
         return False
-    if metadata.get("backend") not in {"whisperseg", "whisper_asr"}:
+    if metadata.get("backend") != "whisperseg":
         return False
 
     from .whisperseg.model import is_model_checkpoint_path
@@ -862,18 +841,6 @@ def _is_whisperseg_predict_checkpoint(source: str) -> bool:
 
 def _is_whisperseg_predict_source(source: str) -> bool:
     return source in MODEL_OPTIONS or _is_whisperseg_predict_checkpoint(source)
-
-
-def _is_whisper_asr_predict_source(source: str) -> bool:
-    if source in ASR_MODEL_OPTIONS:
-        return True
-    path = Path(source).expanduser()
-    if path.suffix != ".ckpt" or not path.is_file():
-        return False
-    try:
-        return _load_checkpoint_metadata(str(path)).get("backend") == "whisper_asr"
-    except Exception:
-        return False
 
 
 def _predict_checkpoint_metadata(
@@ -982,17 +949,17 @@ def _infer_samplerate_for_config(data_dir: str, config: Config) -> int:
 
 def _build_train_datamodule(
     config: Config,
-) -> tuple[AudioDirDataModule | LegacyStoreDataModule, float, bool]:
+) -> tuple[AudioDirDataModule | TrainingStoreDataModule, float, bool]:
     num_workers = int(config.num_workers)
     frontend_config = config.frontend_mapping(include_raw_num_channels=True)
     data_dir = resolve_training_data_dir(config.data_dir)
 
-    if is_legacy_store(data_dir):
-        directory, attrs = materialize_legacy_store(data_dir)
-        samplerate = float(attrs["samplerate_x_Hz"])
-        datamodule = LegacyStoreDataModule(
-            directory=directory,
-            attrs=attrs,
+    info = training_store_info(data_dir)
+    if info is not None:
+        samplerate = float(info.attrs["samplerate_x_Hz"])
+        datamodule = TrainingStoreDataModule(
+            path=data_dir,
+            info=info,
             batch_size=int(config.batch_size),
             num_time_steps=int(config.num_time_steps),
             chunk_stride=config.chunk_stride,
@@ -1010,7 +977,7 @@ def _build_train_datamodule(
         batch_size=int(config.batch_size),
         num_time_steps=int(config.num_time_steps),
         chunk_stride=config.chunk_stride,
-        hop_s=model_hop_seconds(frontend_config, config.encoder_mapping(), sr=samplerate),
+        hop_s=frontend_hop_seconds(frontend_config, sr=samplerate),
         val_ratio=float(config.validation_fraction),
         test_ratio=float(config.test_fraction),
         split_within_files=bool(config.split_within_files),
@@ -1090,7 +1057,6 @@ def train(
     **overrides,
 ) -> str:
     config = _api_config(config, mode="train", overrides=overrides)
-    reject_legacy_npy_dir(config.data_dir)
     if config.encoder_type == "whisperseg":
         return _train_whisperseg(
             config,
@@ -1290,7 +1256,9 @@ def _train_supervised(
     checkpoint_path = checkpoint_callback.best_model_path
     if verbose:
         print(f"Training ended: checkpoint={checkpoint_path}")
-    if auto_evaluate:
+    if isinstance(datamodule, TrainingStoreDataModule) and datamodule.has_test:
+        trainer.test(model, ckpt_path=checkpoint_path, dataloaders=datamodule.test_dataloader(), verbose=verbose)
+    elif auto_evaluate:
         if verbose:
             print("Evaluating.")
         evaluate(config.copy(mode="predict", checkpoint=checkpoint_path, evaluate=True, split="test"), verbose=verbose)
@@ -1379,7 +1347,6 @@ def _add_prediction_file_progress(trainer, loader, *, verbose: bool) -> None:
 def evaluate(config: ConfigLike = None, *, verbose: bool = False, **overrides) -> dict[str, int]:
     config = _api_config(config, mode="predict", overrides=overrides)
     _seed_if_requested(config, verbose=verbose)
-    reject_legacy_npy_dir(config.data_dir)
     if verbose:
         print("Evaluating.")
 
@@ -1418,9 +1385,7 @@ def predict(
     **overrides,
 ) -> list[str] | pd.DataFrame | list[pd.DataFrame]:
     config = _api_config(config, mode="predict", overrides=overrides, validate=audio is None)
-    if audio is None:
-        reject_legacy_npy_dir(config.data_dir)
-    if config.checkpoint in ASR_MODEL_OPTIONS or _is_whisperseg_predict_source(config.checkpoint):
+    if _is_whisperseg_predict_source(config.checkpoint):
         return _predict_whisperseg(
             config,
             audio=audio,
@@ -1729,7 +1694,7 @@ def _load_predict_model(source: str, *, config: Config) -> tuple[object, Predict
         chunk_stride = int(chunk_stride)
     return model, PredictRuntime(
         sr=float(model_hparams["sr"]),
-        hop_seconds=model_hop_seconds(frontend_config, model_hparams["encoder"], sr=float(model_hparams["sr"])),
+        hop_seconds=frontend_hop_seconds(frontend_config, sr=float(model_hparams["sr"])),
         num_time_steps=int(predict_metadata.get("num_time_steps", model_hparams.get("num_time_steps", config.num_time_steps))),
         chunk_stride=chunk_stride,
         class_names=_checkpoint_class_names(model),

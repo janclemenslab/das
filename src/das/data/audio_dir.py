@@ -522,12 +522,6 @@ def _is_zarr_store_path(path: Path) -> bool:
     return path.suffix.lower() == ".zarr" and path.is_dir()
 
 
-def reject_legacy_npy_dir(path: str | Path) -> None:
-    root = Path(path).expanduser()
-    if all((root / name).is_file() for name in ("attrs.npy", "train/x.npy", "train/y.npy")):
-        raise ValueError(f"DAS no longer supports legacy .npy dataset folders such as '{root}'. Use annotated audio files.")
-
-
 def iter_audio_candidate_paths(root: str | Path) -> list[Path]:
     root = Path(root).expanduser()
     if root.is_file() or _is_zarr_store_path(root):
@@ -920,6 +914,31 @@ def _pad_normalized_chunk(chunk: np.ndarray, num_time_steps: int) -> np.ndarray:
     return chunk
 
 
+def dense_targets(annotations, class_names, start, stop, samplerate, hop_samples, total_frames, min_duration):
+    start_sec = start / samplerate
+    stop_sec = stop / samplerate
+
+    labels = np.zeros((total_frames, len(class_names)), dtype=np.float32)
+    for row in annotations.itertuples(index=False):
+        if row.name not in class_names:
+            continue
+
+        annot_start_sec, annot_stop_sec = _annotation_bounds(row, min_duration)
+        if annot_stop_sec <= start_sec or annot_start_sec >= stop_sec:
+            continue
+
+        label_start_sec = max(annot_start_sec, start_sec) - start_sec
+        label_stop_sec = min(annot_stop_sec, stop_sec) - start_sec
+        label_start = int(np.floor(label_start_sec * samplerate / hop_samples + 1e-9))
+        label_stop = int(np.ceil(label_stop_sec * samplerate / hop_samples - 1e-9))
+        if label_stop > label_start:
+            labels[label_start:label_stop, class_names.index(row.name)] = 1.0
+
+    if len(class_names) > 0:
+        labels[:, 0] = np.clip(1.0 - np.sum(labels[:, 1:], axis=1), 0.0, 1.0)
+    return labels
+
+
 class AudioDirGenerator(Dataset):
     def __init__(
         self,
@@ -1058,27 +1077,10 @@ class AudioDirGenerator(Dataset):
         hop_samples = max(int(round(samplerate * self.hop_s)), 1)
         total_frames = _label_frame_count(self.num_time_steps, hop_samples)
         target_length = _label_frame_count(input_length, hop_samples)
-        start_sec = start / samplerate
-        stop_sec = stop / samplerate
-
-        labels = np.zeros((total_frames, self.num_classes), dtype=np.float32)
-        for row in self.annotations[file_idx].itertuples(index=False):
-            if row.name not in self.class_names:
-                continue
-
-            annot_start_sec, annot_stop_sec = _annotation_bounds(row, self.min_annotation_duration_s)
-            if annot_stop_sec <= start_sec or annot_start_sec >= stop_sec:
-                continue
-
-            label_start_sec = max(annot_start_sec, start_sec) - start_sec
-            label_stop_sec = min(annot_stop_sec, stop_sec) - start_sec
-            label_start = int(np.floor(label_start_sec * samplerate / hop_samples + 1e-9))
-            label_stop = int(np.ceil(label_stop_sec * samplerate / hop_samples - 1e-9))
-            if label_stop > label_start:
-                labels[label_start:label_stop, self.class_names.index(row.name)] = 1.0
-
-        if self.num_classes > 0:
-            labels[:, 0] = 1.0 - np.sum(labels[:, 1:], axis=1)
+        labels = dense_targets(
+            self.annotations[file_idx], self.class_names, start, stop, samplerate, hop_samples,
+            total_frames, self.min_annotation_duration_s,
+        )
         return labels, target_length
 
     def __getitem__(self, idx):
@@ -1185,64 +1187,69 @@ class AudioDirDataModule(L.LightningDataModule):
         channel_counts = []
         seen_audio_files = set()
         for audio_file in all_files:
+            audio_file = Path(audio_file)
+            audio_file_key = audio_file.expanduser().resolve()
+            if audio_file_key in seen_audio_files:
+                continue
             try:
-                audio_file = Path(audio_file)
-                audio_file_key = audio_file.expanduser().resolve()
-                if audio_file_key in seen_audio_files:
-                    continue
                 source_info = audio_file_info(
                     audio_file,
                     audio_dataset=self.audio_dataset,
                     data_samplerate_hz=self.data_samplerate_hz,
                 )
-                source_samplerate = int(source_info["samplerate"])
-                samplerate = int(self.target_samplerate or source_samplerate)
-                info = dict(source_info)
-                if samplerate != source_samplerate:
-                    info["frames"] = _resampled_sample_count(int(source_info["frames"]), source_samplerate, samplerate)
-                    info["samplerate"] = samplerate
-                seen_audio_files.add(audio_file_key)
-                self.source_audio_file_info_by_path[audio_file_key] = source_info
-                self.audio_file_info_by_path[audio_file_key] = info
-                self.source_samplerates.add(source_samplerate)
-                self.all_audio_files.append(audio_file)
-                channel_counts.append(int(info["channels"]))
-                annotation_result = _collect_annotations_for_audio(audio_file, annotation_tables)
-                if annotation_result is not None:
-                    annot_files, annotations = annotation_result
-                    intervals = _annotation_intervals_samples(
-                        annotations,
-                        num_samples=int(info["frames"]),
-                        samplerate=int(info["samplerate"]),
-                    )
-                    if not intervals:
-                        continue
-                    chunk_starts, chunk_input_lengths = _chunk_starts_and_lengths_for_intervals(
-                        intervals,
-                        self.num_time_steps,
-                        self.chunk_stride,
-                    )
-                    annotations = _drop_annotation_boundary_rows(annotations)
-                    annotations = _annotations_clipped_to_intervals(
-                        annotations,
-                        [
-                            (float(start) / float(info["samplerate"]), float(stop) / float(info["samplerate"]))
-                            for start, stop in intervals
-                        ],
-                    )
-                    available_class_names.update(str(name) for name in annotations["name"].dropna().tolist())
-                    _update_event_label_evidence(event_label_evidence, annotations)
-                    annotations = _filter_annotations_for_include_labels(annotations, self.include_labels)
-                    if self.ignore_class_names:
-                        annotations = _collapse_annotation_class_names(annotations)
-                    self.annotated_audio_files.append(audio_file)
-                    self.annotation_files.append(annot_files[0])
-                    self.annotations.append(annotations)
-                    self.annotation_intervals_samples.append(intervals)
-                    self.annotation_chunk_starts.append(chunk_starts)
-                    self.annotation_chunk_input_lengths.append(chunk_input_lengths)
-            except Exception:
-                pass
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+                if audio_file.suffix.lower() not in {".csv", ".json"} and _paired_annotation_files(audio_file):
+                    raise ValueError(f"Cannot read annotated recording '{audio_file}': {exc}") from exc
+                continue
+            source_samplerate = int(source_info["samplerate"])
+            samplerate = int(self.target_samplerate or source_samplerate)
+            info = dict(source_info)
+            if samplerate != source_samplerate:
+                info["frames"] = _resampled_sample_count(int(source_info["frames"]), source_samplerate, samplerate)
+                info["samplerate"] = samplerate
+            seen_audio_files.add(audio_file_key)
+            self.source_audio_file_info_by_path[audio_file_key] = source_info
+            self.audio_file_info_by_path[audio_file_key] = info
+            self.source_samplerates.add(source_samplerate)
+            self.all_audio_files.append(audio_file)
+            channel_counts.append(int(info["channels"]))
+            annotation_result = _collect_annotations_for_audio(audio_file, annotation_tables)
+            if annotation_result is not None:
+                annot_files, annotations = annotation_result
+                required = {"start_seconds", "stop_seconds", "name"}
+                if not required.issubset(annotations.columns):
+                    raise ValueError(f"Missing annotation columns in {annot_files[0]}: {sorted(required - set(annotations.columns))}")
+                intervals = _annotation_intervals_samples(
+                    annotations,
+                    num_samples=int(info["frames"]),
+                    samplerate=int(info["samplerate"]),
+                )
+                if not intervals:
+                    continue
+                chunk_starts, chunk_input_lengths = _chunk_starts_and_lengths_for_intervals(
+                    intervals,
+                    self.num_time_steps,
+                    self.chunk_stride,
+                )
+                annotations = _drop_annotation_boundary_rows(annotations)
+                annotations = _annotations_clipped_to_intervals(
+                    annotations,
+                    [
+                        (float(start) / float(info["samplerate"]), float(stop) / float(info["samplerate"]))
+                        for start, stop in intervals
+                    ],
+                )
+                available_class_names.update(str(name) for name in annotations["name"].dropna().tolist())
+                _update_event_label_evidence(event_label_evidence, annotations)
+                annotations = _filter_annotations_for_include_labels(annotations, self.include_labels)
+                if self.ignore_class_names:
+                    annotations = _collapse_annotation_class_names(annotations)
+                self.annotated_audio_files.append(audio_file)
+                self.annotation_files.append(annot_files[0])
+                self.annotations.append(annotations)
+                self.annotation_intervals_samples.append(intervals)
+                self.annotation_chunk_starts.append(chunk_starts)
+                self.annotation_chunk_input_lengths.append(chunk_input_lengths)
 
         self.input_num_channels = max(channel_counts, default=1)
         if len(set(channel_counts)) > 1 and self.batch_size != 1:

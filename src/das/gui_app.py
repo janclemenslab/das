@@ -42,7 +42,7 @@ from .config import (
     BUILTIN_CONFIG_OPTIONS,
     TRAIN_DATASET_HF_OPTIONS,
 )
-from .whisperseg.catalog import ASR_MODEL_OPTIONS, MODEL_OPTIONS
+from .whisperseg.catalog import MODEL_OPTIONS
 from .gui_helpers import (
     AttentionDecoderState,
     DAS_DECODER_OPTIONS,
@@ -86,7 +86,7 @@ from .gui_helpers import (
     train_config_to_gui_state,
     train_gui_state_to_config,
 )
-from .api import _is_whisper_asr_predict_source, _is_whisperseg_predict_source, _load_checkpoint_metadata, predict, train
+from .api import _is_whisperseg_predict_source, _load_checkpoint_metadata, predict, train
 from .data.audio_dir import _drop_annotation_boundary_rows
 
 LineText = Annotated[str, {"widget_type": "LineEdit"}]
@@ -375,41 +375,11 @@ def _set_config_tooltip(widget, field_name: str) -> None:
     _set_tooltip(widget, _config_help(field_name))
 
 
-def _set_widget_label(widget, label: str) -> None:
-    native = getattr(widget, "native", None)
-    row = _magicgui_row(widget)
-    if not isinstance(native, QLineEdit) and hasattr(widget, "label"):
-        try:
-            widget.label = label
-        except Exception:
-            pass
-    if row is not None:
-        if isinstance(native, QCheckBox):
-            native.setText(label)
-            return
-        labels = row.findChildren(QLabel)
-        if labels:
-            labels[0].setText(label)
-            return
-    if isinstance(native, (QLabel, QCheckBox, QPushButton)):
-        native.setText(label)
-        return
-    if isinstance(widget, (QLabel, QCheckBox, QPushButton)):
-        widget.setText(label)
-
-
 def _set_form_tooltips(form, mapping: dict[str, str]) -> None:
     for widget_name, field_name in mapping.items():
         widget = getattr(form.gui, widget_name, None)
         if widget is not None:
             _set_config_tooltip(widget, field_name)
-
-
-def _set_form_labels(form, mapping: dict[str, str]) -> None:
-    for widget_name, label in mapping.items():
-        widget = getattr(form.gui, widget_name, None)
-        if widget is not None:
-            _set_widget_label(widget, label)
 
 
 def _magicgui_row(widget) -> QWidget | None:
@@ -433,12 +403,6 @@ def _set_magicgui_field_visible(widget, visible: bool) -> None:
 
 def _hide_magicgui_field(widget) -> None:
     _set_magicgui_field_visible(widget, False)
-
-
-def _cap_widget_width_to_hint(widget) -> None:
-    native = getattr(widget, "native", None)
-    if native is not None:
-        native.setMaximumWidth(native.sizeHint().width())
 
 
 def _compact_magicgui_form(form) -> None:
@@ -598,7 +562,7 @@ class PathField(QWidget):
 
 
 LOCAL_INITIAL_MODEL_OPTION = "Local checkpoint"
-LOCAL_DATA_SOURCE = "Local data directory"
+LOCAL_DATA_SOURCE = "Local file or folder"
 HF_DATA_SOURCE = "Hugging Face dataset"
 
 
@@ -665,11 +629,11 @@ class InitialModelField(QWidget):
         self.combo.clear()
         self.combo.addItem(LOCAL_INITIAL_MODEL_OPTION)
         if self._model_class == "whisperseg":
-            for alias, (label, _) in (MODEL_OPTIONS | ASR_MODEL_OPTIONS).items():
+            for alias, (label, _) in MODEL_OPTIONS.items():
                 self.combo.addItem(label, alias)
         self.combo.blockSignals(False)
 
-        if self._model_class == "whisperseg" and selected_value in MODEL_OPTIONS | ASR_MODEL_OPTIONS:
+        if self._model_class == "whisperseg" and selected_value in MODEL_OPTIONS:
             self.combo.setCurrentIndex(self.combo.findData(selected_value))
         else:
             self.local_field.value = selected_value
@@ -690,7 +654,7 @@ class PredictCheckpointField(QWidget):
         self.label = QLabel("Checkpoint")
         self.combo = QComboBox()
         self.combo.addItem(LOCAL_INITIAL_MODEL_OPTION)
-        for alias, (label, _) in (MODEL_OPTIONS | ASR_MODEL_OPTIONS).items():
+        for alias, (label, _) in MODEL_OPTIONS.items():
             self.combo.addItem(label, alias)
         self.local_field = PathField(
             label="DAS checkpoint or legacy DAS model",
@@ -752,9 +716,9 @@ class TrainPathsWidget(QWidget):
             self.data_source_combo.addItem("Current audio")
         self.data_source_combo.addItems((LOCAL_DATA_SOURCE, HF_DATA_SOURCE))
         self.data_dir_field = PathField(
-            label="Local data directory",
-            selection_mode="directory",
-            placeholder="/path/to/audio",
+            label=LOCAL_DATA_SOURCE,
+            selection_mode="file_or_directory",
+            placeholder="Annotated audio folder or training package",
             config_field="data_dir",
         )
         self.data_dir_field.label.hide()
@@ -812,7 +776,7 @@ class TrainPathsWidget(QWidget):
         if not path and self.uses_current_audio():
             return
         is_hf_dataset = path in TRAIN_DATASET_HF_OPTIONS or (
-            not Path(path).expanduser().is_absolute() and path.count("/") == 1 and not path.startswith((".", "~"))
+            not Path(path).expanduser().exists() and not Path(path).expanduser().is_absolute() and path.count("/") == 1 and not path.startswith((".", "~"))
         )
         if is_hf_dataset:
             self.hf_dataset_combo.setCurrentText(path)
@@ -825,7 +789,8 @@ class TrainPathsWidget(QWidget):
 
     def _set_default_output_dir(self, *_args) -> None:
         if self.data_source_combo.currentText() == LOCAL_DATA_SOURCE and self.data_dir and not self.output_dir:
-            self.output_dir = str(Path(self.data_dir) / "models")
+            path = Path(self.data_dir).expanduser()
+            self.output_dir = str((path.parent if path.is_file() or path.suffix.lower() == ".zarr" else path) / "models")
 
     def _sync_data_source(self, *_args) -> None:
         local = self.data_source_combo.currentText() == LOCAL_DATA_SOURCE
@@ -2096,14 +2061,9 @@ class PredictCommandWidget(QWidget):
         self.paths_form.set_folder_fields_enabled(not current_audio)
 
     def _sync_model_class(self, *_args) -> None:
-        asr = _is_whisper_asr_predict_source(self.paths_form.checkpoint)
         whisperseg = _is_whisperseg_predict_source(self.paths_form.checkpoint)
-        self.model_class_label.setText("Whisper ASR · word timestamps" if asr else "WhisperSeg" if whisperseg else "DAS")
-        self.model_stack.setCurrentWidget(self.whisperseg_model_panel if whisperseg or asr else self.das_model_panel)
-        for name in ("generation_max_length", "num_trials", "top_k", "top_p"):
-            _set_magicgui_field_visible(getattr(self.whisperseg_decoder_form.gui, name), not asr)
-        self.evaluation_form.gui.native.setEnabled(not asr)
-        _set_magicgui_field_visible(self.data_form.gui.batch_size, not asr)
+        self.model_class_label.setText("WhisperSeg" if whisperseg else "DAS")
+        self.model_stack.setCurrentWidget(self.whisperseg_model_panel if whisperseg else self.das_model_panel)
 
     def uses_current_audio(self) -> bool:
         return self.source_combo.currentText() == "Current audio"
@@ -2125,7 +2085,7 @@ class PredictCommandWidget(QWidget):
         prediction_state.event_threshold = float(self.postprocessing_form.event_threshold)
         prediction_state.event_dist_min_ms = float(self.postprocessing_form.event_dist_min_ms)
         prediction_state.event_dist_max_ms = str(self.postprocessing_form.event_dist_max_ms)
-        prediction_state.evaluate = bool(self.evaluation_form.evaluate) and not _is_whisper_asr_predict_source(self.paths_form.checkpoint)
+        prediction_state.evaluate = bool(self.evaluation_form.evaluate)
         prediction_state.split = str(self.evaluation_form.split)
         prediction_state.syllable_tolerance_ms = float(self.evaluation_form.syllable_tolerance_ms)
         return PredictGuiState(

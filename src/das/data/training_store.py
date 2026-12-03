@@ -1,10 +1,15 @@
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import Optional, Sequence
+"""Read split waveforms and dense targets directly from HDF5 or Zarr."""
 
+import os
+from contextlib import closing, nullcontext
+from pathlib import Path
+from typing import NamedTuple, Optional, Sequence
+
+import h5py
 import lightning as L
 import numpy as np
 import torch
+import zarr
 from torch.utils.data import DataLoader, Dataset
 
 from .audio_dir import (
@@ -18,12 +23,60 @@ from .audio_dir import (
 )
 
 
-class _LegacyArrayDataset(Dataset):
+class SplitInfo(NamedTuple):
+    audio_shape: tuple[int, ...]
+    label_shape: tuple[int, int]
+    region_ends: np.ndarray
+
+
+class TrainingStoreInfo(NamedTuple):
+    attrs: dict
+    splits: dict[str, SplitInfo]
+
+
+def _open_store(path):
+    if path.suffix.lower() == ".zarr":
+        return zarr.open(path, mode="r")
+    return h5py.File(path, "r")
+
+
+def training_store_info(path: str | Path) -> TrainingStoreInfo | None:
+    path = Path(path)
+    if not ((path.is_file() and path.suffix.lower() in {".h5", ".hdf5"}) or (path.is_dir() and path.suffix.lower() == ".zarr")):
+        return None
+    store = _open_store(path)
+    with closing(store) if isinstance(store, h5py.File) else nullcontext(store):
+        if isinstance(store, zarr.Array) or "train/x" not in store or "train/y" not in store:
+            return None
+        attrs = dict(store.attrs)
+        for key, alias in (("class_names", "classnames"), ("class_types", "classtype")):
+            values = attrs.get(key, attrs.get(alias, []))
+            attrs[key] = [v.decode() if isinstance(v, bytes) else str(v) for v in values]
+        splits = {}
+        for name in ("train", "val", "test"):
+            if name in store:
+                split = store[name]
+                x, y = split["x"], split["y"]
+                if x.ndim not in {1, 2} or y.ndim != 2:
+                    raise ValueError(f"{name} requires x[time, optional channel] and y[time, class].")
+                if not x.shape[0] and name != "train":
+                    continue
+                ends = split["region_ends"][:] if "region_ends" in split else [x.shape[0]]
+                ends = np.asarray(ends, dtype=np.int64)
+                if ends.ndim != 1 or not ends.size or ends[-1] != x.shape[0] or np.any(np.diff(ends, prepend=0) <= 0):
+                    raise ValueError(f"Invalid region lengths in split '{name}'.")
+                splits[name] = SplitInfo(x.shape, y.shape, ends)
+        return TrainingStoreInfo(attrs, splits)
+
+
+class _TrainingSplit(Dataset):
     def __init__(
         self,
         *,
-        x_path: str | Path,
-        y_path: str | Path,
+        path: Path,
+        split: str,
+        region_ends: np.ndarray,
+        num_classes: int,
         num_time_steps: int,
         chunk_stride: int | None,
         hop_s: float,
@@ -32,8 +85,10 @@ class _LegacyArrayDataset(Dataset):
         ignore_class_names: bool = False,
         include_label_indices: Optional[Sequence[int]] = None,
     ):
-        self.x_path = Path(x_path)
-        self.y_path = Path(y_path)
+        self.path = path
+        self.split = split
+        self.region_ends = region_ends
+        self.num_classes = num_classes
         self.num_time_steps = int(num_time_steps)
         self.chunk_stride = _resolve_chunk_stride(self.num_time_steps, chunk_stride)
         self.hop_s = float(hop_s)
@@ -42,51 +97,43 @@ class _LegacyArrayDataset(Dataset):
         self.ignore_class_names = bool(ignore_class_names)
         self.include_label_indices = None if include_label_indices is None else [int(index) for index in include_label_indices]
 
-        x_shape = np.load(self.x_path, mmap_mode="r").shape
-        y_shape = np.load(self.y_path, mmap_mode="r").shape
-        if len(x_shape) not in {1, 2}:
-            raise ValueError(f"Expected x.npy to have shape [time] or [time, channels], got {x_shape}.")
-        if len(y_shape) != 2:
-            raise ValueError(f"Expected y.npy to have shape [time, classes], got {y_shape}.")
-
-        self.num_samples = int(x_shape[0])
-        if self.ignore_class_names:
-            self.num_classes = 2
-        elif self.include_label_indices is not None:
-            self.num_classes = 1 + len(self.include_label_indices)
-        else:
-            self.num_classes = int(y_shape[1])
-        self.chunk_start_samples = _compute_chunk_starts(self.num_samples, self.num_time_steps, self.chunk_stride)
-        self.chunk_input_lengths = np.array(
-            [min(self.num_time_steps, max(self.num_samples - int(start), 0)) for start in self.chunk_start_samples],
-            dtype=np.int64,
-        )
-        self.nb_total = int(len(self.chunk_start_samples))
-
-        self._x = None
-        self._y = None
+        starts = []
+        lengths = []
+        region_start = 0
+        for end in region_ends:
+            offsets = _compute_chunk_starts(end - region_start, self.num_time_steps, self.chunk_stride)
+            starts.append(region_start + offsets)
+            lengths.append(np.minimum(self.num_time_steps, end - region_start - offsets))
+            region_start = end
+        self.chunk_start_samples = np.concatenate(starts)
+        self.chunk_input_lengths = np.concatenate(lengths)
+        self._store = None
+        self._pid = None
 
     def __len__(self):
-        return self.nb_total
+        return len(self.chunk_start_samples)
+
+    def __getstate__(self):
+        return {**self.__dict__, "_store": None, "_pid": None, "_x": None, "_y": None}
 
     def _load_arrays(self):
-        if self._x is None:
-            self._x = np.load(self.x_path, mmap_mode="r")
-            self._y = np.load(self.y_path, mmap_mode="r")
+        if self._pid != os.getpid():
+            self._store = _open_store(self.path)
+            self._x = self._store[f"{self.split}/x"]
+            self._y = self._store[f"{self.split}/y"]
+            self._pid = os.getpid()
 
     def _read_chunk(self, idx: int) -> tuple[np.ndarray, int, int]:
         self._load_arrays()
 
         start = int(self.chunk_start_samples[idx])
         input_length = int(self.chunk_input_lengths[idx])
-        stop = start + self.num_time_steps
+        stop = start + input_length
         chunk = np.asarray(self._x[start:stop], dtype=np.float32)
 
         return _normalize_chunk(chunk, self.num_time_steps), start, input_length
 
     def _build_labels(self, start: int, input_length: int) -> tuple[np.ndarray, int]:
-        self._load_arrays()
-
         hop_x = max(int(round(self.hop_s * self.samplerate_x_hz)), 1)
         total_frames = _label_frame_count(self.num_time_steps, hop_x)
         target_length = _label_frame_count(input_length, hop_x)
@@ -101,11 +148,14 @@ class _LegacyArrayDataset(Dataset):
         frame_positions_y = np.rint(
             frame_positions_x.astype(np.float64) * (self.samplerate_y_hz / self.samplerate_x_hz)
         ).astype(np.int64)
-        valid = np.logical_and(frame_positions_y >= 0, frame_positions_y < int(self._y.shape[0]))
+        end = self.region_ends[self.region_ends.searchsorted(start, side="right")]
+        valid = (frame_positions_x < end) & (frame_positions_y < self._y.shape[0])
         if not np.any(valid):
             return labels, target_length
 
-        sampled = np.asarray(self._y[frame_positions_y[valid]], dtype=np.float32)
+        positions = frame_positions_y[valid]
+        block = self._y[positions[0] : positions[-1] + 1]
+        sampled = np.asarray(block[positions - positions[0]], dtype=np.float32)
         sampled = np.nan_to_num(sampled, nan=0.0, posinf=0.0, neginf=0.0)
         if self.include_label_indices is None:
             selected_positive = sampled[:, 1:] if sampled.shape[1] > 1 else np.zeros((sampled.shape[0], 0), dtype=np.float32)
@@ -134,12 +184,12 @@ class _LegacyArrayDataset(Dataset):
         return chunk, input_length, labels, target_length
 
 
-class LegacyStoreDataModule(L.LightningDataModule):
+class TrainingStoreDataModule(L.LightningDataModule):
     def __init__(
         self,
         *,
-        directory: TemporaryDirectory,
-        attrs: dict[str, object],
+        path: str | Path,
+        info: TrainingStoreInfo,
         batch_size: int = 32,
         num_time_steps: int = 512,
         chunk_stride: int | None = None,
@@ -150,9 +200,8 @@ class LegacyStoreDataModule(L.LightningDataModule):
         include_labels: Optional[Sequence[str]] = None,
     ):
         super().__init__()
-        # Keep the temporary arrays available to the dataloaders until training ends.
-        self._directory = directory
-        self.data_dir = Path(directory.name)
+        self.data_dir = Path(path)
+        attrs, self.splits = info
         self.batch_size = int(batch_size)
         self.num_time_steps = int(num_time_steps)
         self.chunk_stride = _resolve_chunk_stride(self.num_time_steps, chunk_stride)
@@ -163,19 +212,18 @@ class LegacyStoreDataModule(L.LightningDataModule):
         self.include_labels = _normalize_include_labels(include_labels)
         self.samplerate_x_hz = float(attrs["samplerate_x_Hz"])
         self.samplerate_y_hz = float(attrs.get("samplerate_y_Hz", self.samplerate_x_hz))
-        train_x_shape = np.load(self.data_dir / "train" / "x.npy", mmap_mode="r").shape
+        if not all(np.isfinite(rate) and rate > 0 for rate in (self.samplerate_x_hz, self.samplerate_y_hz)):
+            raise ValueError("Training datasets need positive, finite sample rates.")
+        train_x_shape, train_y_shape, _ = self.splits["train"]
         self.input_num_channels = 1 if len(train_x_shape) == 1 else int(train_x_shape[1])
-
-        train_y = np.load(self.data_dir / "train" / "y.npy", mmap_mode="r")
-        if train_y.ndim != 2:
-            raise ValueError(f"Expected train/y.npy to have shape [time, classes], got {train_y.shape}.")
+        for name, (x_shape, y_shape, _) in self.splits.items():
+            if (x_shape[1:] or (1,)) != (self.input_num_channels,) or y_shape[1] != train_y_shape[1]:
+                raise ValueError(f"Channel or class count in {name} differs from train.")
         inferred_class_names = [str(name) for name in attrs.get("class_names", [])]
         if not inferred_class_names:
-            inferred_class_names = [f"class_{idx}" for idx in range(train_y.shape[1])]
-        if len(inferred_class_names) != int(train_y.shape[1]):
-            raise ValueError(
-                f"class_names has length {len(inferred_class_names)}, but train/y.npy has {train_y.shape[1]} columns."
-            )
+            inferred_class_names = [f"class_{idx}" for idx in range(train_y_shape[1])]
+        if len(inferred_class_names) != int(train_y_shape[1]):
+            raise ValueError(f"class_names has length {len(inferred_class_names)}, but train/y has {train_y_shape[1]} columns.")
         inferred_class_types = _normalize_class_types(
             class_names=inferred_class_names,
             class_types=attrs.get("class_types"),
@@ -199,32 +247,18 @@ class LegacyStoreDataModule(L.LightningDataModule):
             self.class_types = inferred_class_types
         self.num_classes = len(self.class_names)
 
-        self.split_paths = {}
-        for split in ("train", "val", "test"):
-            x_path = self.data_dir / split / "x.npy"
-            y_path = self.data_dir / split / "y.npy"
-            if x_path.exists() and y_path.exists():
-                self.split_paths[split] = {"x": x_path, "y": y_path}
-
-        if "train" not in self.split_paths:
-            raise ValueError(f"'{self.data_dir}' does not contain a train split with x.npy and y.npy.")
-
     @property
     def has_val(self):
-        return "val" in self.split_paths
+        return "val" in self.splits
 
     @property
     def has_test(self):
-        return "test" in self.split_paths
+        return "test" in self.splits
 
     def split_stats(self) -> list[dict[str, float | int | str]]:
         stats = []
-        for split in ("train", "val", "test"):
-            paths = self.split_paths.get(split)
-            if paths is None:
-                continue
-            x_samples = int(np.load(paths["x"], mmap_mode="r").shape[0])
-            y_samples = int(np.load(paths["y"], mmap_mode="r").shape[0])
+        for split, (x_shape, y_shape, _) in self.splits.items():
+            x_samples, y_samples = x_shape[0], y_shape[0]
             stats.append(
                 {
                     "split": split,
@@ -236,17 +270,15 @@ class LegacyStoreDataModule(L.LightningDataModule):
             )
         return stats
 
-    def setup(self, stage: str):
-        pass
-
     def _dataloader(self, stage: str):
-        split = self.split_paths.get(stage)
-        if split is None:
+        if stage not in self.splits:
             raise ValueError(f"No '{stage}' split was found in '{self.data_dir}'.")
 
-        dataset = _LegacyArrayDataset(
-            x_path=split["x"],
-            y_path=split["y"],
+        dataset = _TrainingSplit(
+            path=self.data_dir,
+            split=stage,
+            region_ends=self.splits[stage].region_ends,
+            num_classes=self.num_classes,
             num_time_steps=self.num_time_steps,
             chunk_stride=self.chunk_stride,
             hop_s=self.hop_s,

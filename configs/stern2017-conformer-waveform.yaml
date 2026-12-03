@@ -1,6 +1,6 @@
 # Learned waveform filterbank + Conformer experiment for Stern2017 fly song.
 mode: train
-data_dir: /Users/janc/Library/CloudStorage/Dropbox/Stern2017/dat.annotated
+data_dir: ./annotated-audio
 output_dir: ./runs/stern2017-conformer-waveform
 checkpoint_prefix: stern2017-waveform
 
@@ -39,4 +39,3 @@ seed: 0
 fill_gap_ms: 2.0
 min_syllable_ms: 2.0
 syllable_tolerance_ms: 10.0
-tune_postprocessing: false

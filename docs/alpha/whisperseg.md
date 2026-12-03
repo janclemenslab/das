@@ -7,60 +7,6 @@ The model selectors offer the multispecies WhisperSeg-AER checkpoints in Tiny
 (`whisperseg-aer:large-ms`) sizes. VAD variants are not included.
 Models download on first use.
 
-## Human speech transcription with timestamps
-
-For spoken words, select **Whisper Large · speech transcription · FP16** in the
-prediction checkpoint selector, or run:
-
-```shell
-das predict --data-dir /path/to/speech.wav --checkpoint whisper:large
-```
-
-This uses the original [OpenAI Whisper Large](https://huggingface.co/openai/whisper-large)
-with its full vocabulary and FP16 weights. Language is detected automatically;
-words are transcribed in the source language. Each word, including punctuation,
-is saved as a normal DAS annotation with `name`, `start_seconds` and `stop_seconds`,
-so timestamps and words can be viewed and edited in the GUI. Prediction also
-works on the current audio selection; its annotations use the recording timeline.
-
-Whisper handles recordings longer than 30 seconds using its own long-form
-decoding. WhisperSeg's frequency scaling, event postprocessing and short decoder
-token limit do not apply. Segmentation evaluation is disabled for speech
-transcription. The model downloads on first use.
-
-DAS corrects the token-boundary convention used by Transformers 4.57's word
-decoder: each token spans its own onset to the next token's onset. This avoids
-shifting word times one token earlier and producing zero-length first words.
-For long recordings, decoding advances to the last aligned spoken token, ignoring
-trailing punctuation, as in OpenAI Whisper's word-timestamp decoding. This avoids
-replaying a phrase when a predicted segment timestamp falls before its final words.
-If a word's estimated end overlaps the next word, DAS trims its end to the next
-word's onset. Spoken repetitions are retained.
-Appended punctuation does not extend a word into the following pause. A small
-bundled Silero speech detector also checks the audio for pauses of at least
-200 ms. Word-token alignment selects the matching speech region, keeping the
-detector's 30 ms speech margins so final sounds are retained. This removes silent
-tails without a fixed word-duration limit or changing the transcript. Words with
-no reliable speech overlap retain their original timing. The detector runs locally on the
-CPU and does not require a separate model download.
-Word boundaries remain estimates from Whisper's attention alignment and speech detection.
-
-Original Whisper Large is also available in the training initial-model selector:
-
-```shell
-das train --data-dir /path/to/annotated-speech --encoder whisperseg \
-  --initial-model whisper:large --output-dir /path/to/run
-```
-
-Training uses the words or labels in the DAS annotation CSV files as timestamped
-transcription targets. It retains the full speech vocabulary and adds tokens for
-annotation labels that are not already vocabulary entries. Speech and timestamp
-tokens keep their meaning. LoRA also trains the new label embeddings;
-full fine-tuning is available through the existing training-method selector.
-The exported DAS checkpoint can be selected for speech prediction, and training
-checkpoints can be selected to resume fitting. Speech training uses standard
-Whisper audio features at 16 kHz with 30-second windows.
-
 ## WhisperSeg fine-tuning
 
 WhisperSeg fine-tuning defaults to **LoRA** with the encoder frozen for the first

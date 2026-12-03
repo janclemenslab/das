@@ -173,7 +173,7 @@ matches, 95,294 predictions, and 102,473 references) and test F1 0.8180 (85,224
 matches, 103,916 predictions, and 104,447 references). Positive test-file F1
 ranges from 0.812 to 0.910. As for sine, one negative test channel is pathological:
 it produces 10,519 false events while the other produces none. The configs are
-`configs/stern2017-all-sine.yaml` and `configs/stern2017-all-pulse.yaml`.
+the historical `stern2017-all-sine` and `stern2017-all-pulse` runs.
 
 The Sinc frontend adapts the official
 [animal2vec feature extractor](https://github.com/livingingroups/animal2vec/blob/main/configs/MeerKAT/a2v_large_pretrain_best.yaml)

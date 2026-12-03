@@ -192,3 +192,29 @@ def test_load_button_reports_bad_yaml_and_recovers(window, qtbot, monkeypatch, t
     assert widget.active_command_name() == "predict"
     assert widget.run_button.text() == "Start Prediction"
     assert widget.predict_widget.build_config().batch_size == 3
+
+
+def test_annotation_menu_exports_a_readable_training_package(qtbot, monkeypatch, tmp_path):
+    import h5py
+    import soundfile as sf
+    from xarray_behave.gui import app as xb_gui
+
+    source = tmp_path / "recordings"
+    source.mkdir()
+    sf.write(source / "one.wav", np.linspace(-1, 1, 1000), 1000, subtype="FLOAT")
+    (source / "one_annotations.csv").write_text("name,start_seconds,stop_seconds\ncall,.10,.20\n")
+    output = source.with_suffix(".h5")
+    notices = []
+    window = xb_gui.MainWindow(is_das=True)
+    qtbot.addWidget(window)
+    monkeypatch.setattr(xb_gui.QtWidgets.QFileDialog, "getExistingDirectory", lambda *a, **k: str(source))
+    monkeypatch.setattr(xb_gui.YamlDialog, "exec_", lambda _: xb_gui.QtWidgets.QDialog.Accepted)
+    monkeypatch.setattr(xb_gui.QtWidgets.QMessageBox, "information", lambda *a: notices.append(a[1]))
+    monkeypatch.setattr(xb_gui.QtWidgets.QMessageBox, "critical", lambda *a: notices.append(a[-1]))
+    next(action for action in window.das_menu.actions() if action.text() == "Export training package...").trigger()
+    qtbot.waitUntil(lambda: bool(notices), timeout=20000)
+    assert notices == ["Training package exported"]
+    with h5py.File(output) as package:
+        assert len(package["train/x"]) == 600
+        assert list(package.attrs["class_names"]) == ["noise", "call"]
+        assert package["train/y"][:, 1].sum() == 100

@@ -134,7 +134,7 @@ and [separate adapter and merged checkpoint formats](https://huggingface.co/docs
 | Custom class names | Compact tokenizer encodes integer class IDs using retained digits | Keep normal DAS class-codebook behavior; test multiple and multi-digit IDs |
 | Bounded generation | Fixed repeated decoding of one audio window | Preserve current per-window unique generation call and token cap in every inference/export path |
 | Conformer distillation | Best students strong in-domain, but nightingale transfer F1 only about 0.13–0.24 | Defer general-purpose integration; a specialist research option |
-| Frozen nightingale Animal2vec | Event F1 0.8841; BirdCODE 0.0301 and AVES2 0 in this syllable setup | Keep Animal2vec as a separate specialist route; coarse pooled embeddings are poor syllable defaults |
+| Frozen nightingale Animal2vec | Event F1 0.8841 | Keep Animal2vec as a separate specialist route; coarse pooled embeddings are poor syllable defaults |
 | Fly waveform specialists | High-resolution ConvResNet + TCN useful for pulses; long-context ConvResNet + Conformer useful for sine | Preserve existing native paths; do not route millisecond fly pulses through WhisperSeg by default |
 | Fly activity hysteresis | Sine test interval F1 0.4417 → 0.5225 with validation-selected thresholds | Reuse existing postprocessing; address negative-channel false positives before stronger claims |
 | Native timestamp decoder / SSL | Incomplete generated event sequences; existing SSL objective admits collapse | Keep experimental; no scaling or default promotion |

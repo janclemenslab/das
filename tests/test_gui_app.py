@@ -686,17 +686,13 @@ def test_whisperseg_training_offers_published_models_and_local_checkpoint(qtbot)
 
     assert selector.combo.itemText(0) == "Local checkpoint"
     assert not selector.isHidden()
-    assert selector.combo.count() == 5
+    assert selector.combo.count() == 4
     assert selector.combo.currentText() == "Local checkpoint"
 
     selector.value = "whisperseg-aer:small-ms"
 
     assert selector.combo.currentText() == "WhisperSeg-AER · Small"
     assert window.train_widget.build_config().initial_model == "whisperseg-aer:small-ms"
-
-    selector.value = "whisper:large"
-    assert "Whisper Large" in selector.combo.currentText()
-    assert window.train_widget.build_config().initial_model == "whisper:large"
 
     selector.value = "/tmp/local.ckpt"
 
@@ -715,7 +711,7 @@ def test_predict_checkpoint_selector_accepts_published_and_local_models(qtbot):
     selector = window.predict_widget.paths_form.checkpoint_field
 
     assert selector.combo.itemText(0) == "Local checkpoint"
-    assert selector.combo.count() == 5
+    assert selector.combo.count() == 4
 
     selector.value = "whisperseg-aer:small-ms"
 
@@ -724,16 +720,8 @@ def test_predict_checkpoint_selector_accepts_published_and_local_models(qtbot):
     assert window.predict_widget.model_class_label.text() == "WhisperSeg"
 
     window.predict_widget.evaluation_form.evaluate = True
-    selector.value = "whisper:large"
-
-    assert selector.combo.currentText() == "Whisper Large · speech transcription · FP16"
-    assert window.predict_widget.build_config().checkpoint == "whisper:large"
-    assert window.predict_widget.model_class_label.text() == "Whisper ASR · word timestamps"
-    assert not window.predict_widget.build_config().evaluate
-    assert not window.predict_widget.evaluation_form.gui.native.isEnabled()
-    assert _magicgui_field_row(window.predict_widget.whisperseg_decoder_form.gui.generation_max_length).isHidden()
-    assert not _magicgui_field_row(window.predict_widget.whisperseg_decoder_form.gui.num_beams).isHidden()
-    assert _magicgui_field_row(window.predict_widget.data_form.gui.batch_size).isHidden()
+    assert window.predict_widget.build_config().evaluate
+    assert not _magicgui_field_row(window.predict_widget.whisperseg_decoder_form.gui.generation_max_length).isHidden()
 
     selector.value = "/tmp/model.ckpt"
 
@@ -1227,7 +1215,7 @@ def test_process_worker_handles_closed_output_pipe(qtbot, monkeypatch, has_resul
     process = SimpleNamespace(start=lambda: None, join=lambda **_: None, is_alive=lambda: False, exitcode=0)
     context = SimpleNamespace(Pipe=lambda **_: (parent, child), Process=lambda **_: process)
     monkeypatch.setattr(gui.multiprocessing, "get_context", lambda _: context)
-    worker = gui.JobWorker("predict", Config(mode="predict", checkpoint="whisper:large"))
+    worker = gui.JobWorker("predict", Config(mode="predict", checkpoint="whisperseg-aer:small-ms"))
 
     result = worker._run_train_in_process()
 

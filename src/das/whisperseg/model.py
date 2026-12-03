@@ -160,20 +160,7 @@ def load_inference_model(model_path):
 
 
 def load_model(initial_model_path, total_spec_columns, encoder_dropout=0.0, decoder_dropout=0.0):
-    from .catalog import ASR_MODEL_OPTIONS
-
-    if initial_model_path in ASR_MODEL_OPTIONS:
-        source = ASR_MODEL_OPTIONS[initial_model_path][1]
-        model = WhisperForConditionalGeneration.from_pretrained(source, dtype=torch.float16)
-        tokenizer = WhisperTokenizer.from_pretrained(source, language="english", task="transcribe", predict_timestamps=True)
-        model.config.das_whisper_asr = True
-        model.config.cluster_codebook = {}
-        model.config.species_codebook = {}
-    else:
-        model, tokenizer = load_model_checkpoint(Path(os.fspath(initial_model_path)).expanduser())
-    speech = getattr(model.config, "das_whisper_asr", False)
-    if speech:
-        total_spec_columns = model.config.max_source_positions * 2
+    model, tokenizer = load_model_checkpoint(Path(os.fspath(initial_model_path)).expanduser())
     model.float()
     model.config.max_source_positions = int(0.5 * total_spec_columns)
     with torch.no_grad():
@@ -192,9 +179,6 @@ def load_model(initial_model_path, total_spec_columns, encoder_dropout=0.0, deco
     model.model.decoder.dropout = decoder_dropout
     for layer in model.model.decoder.layers:
         layer.dropout = decoder_dropout
-
-    if speech:
-        return model, tokenizer
 
     if not hasattr(model.config, "cluster_codebook"):
         model.config.cluster_codebook = {}
