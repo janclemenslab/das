@@ -1,5 +1,5 @@
 # DAS
-DAS 1.0a6 segments and annotates audio with Conformer, TCN, TweetyNet, and WhisperSeg models.
+DAS 1.0 segments and annotates audio with Conformer, TCN, TweetyNet, and WhisperSeg models.
 
 For AI agents using DAS, see the [DAS 1.0 agent guide](DAS_AGENT_GUIDE.md).
 
@@ -12,13 +12,7 @@ With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, th
 uvx das
 ```
 
-uv manages the environment automatically. During the 1.0 alpha, a fresh `uvx das` can select the stable 0.33 series. Check with `uvx das version`. To launch **this alpha** now, run this from the directory containing both checkouts:
-
-```shell
-uvx --python 3.14 --from ./das.alpha --with ./xarray-behave.alpha das
-```
-
-Once 1.0a6 is published on PyPI, use `uvx das@1.0a6` to select it explicitly. For a persistent `das` command or a named conda environment, see the [quickstart](docs/alpha/quickstart.md).
+uv manages the environment automatically. Check the installed version with `uvx das version`. For a persistent `das` command or a named conda environment, see the [quickstart](docs/alpha/quickstart.md).
 
 ## Development
 

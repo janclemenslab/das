@@ -27,7 +27,7 @@ dependencies = [
     'torch',
     'torchaudio',
     'magicgui',
-    'xarray-behave>=0.38.0a6',
+    'xarray-behave>=1.0',
 ]
 
 [project.optional-dependencies]
@@ -39,8 +39,8 @@ doc = [
        ]
 
 [project.urls]
-source = "https://github.com/janclemenslab/das/tree/alpha"
-documentation = "https://janclemenslab.org/das-alpha/"
+source = "https://github.com/janclemenslab/das/tree/v1.0"
+documentation = "https://github.com/janclemenslab/das/blob/v1.0/docs/alpha/quickstart.md"
 
 [project.scripts]
 das = "das.cli:cli_main"

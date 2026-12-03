@@ -1,21 +1,21 @@
 # Install and train
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run this once to install the DAS 1.0 alpha and its matching annotation GUI from GitHub:
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run this once to install DAS 1.0 and its annotation GUI from PyPI:
 
 ```shell
-uv tool install --python 3.14 --with git+https://github.com/janclemenslab/xarray-behave.git@alpha git+https://github.com/janclemenslab/das.git@alpha
+uv tool install --python 3.14 das
 ```
 
 Run `das` to open the GUI or `das version` to check the installed version. If uv reports that its tool directory is missing from your PATH, run `uv tool update-shell` and open a new terminal.
 
 ## Optional conda environment
 
-To use the Python API or keep DAS in a named environment, use the same commands on Apple Silicon macOS, x86-64 Linux, and x86-64 Windows. Run them from the folder containing the two alpha checkouts:
+To use the Python API or keep DAS in a named environment, use the same commands on Apple Silicon macOS, x86-64 Linux, and x86-64 Windows.
 
 ```shell
 conda create -n das -c conda-forge python=3.14 uv
 conda activate das
-uv pip install ./das.alpha ./xarray-behave.alpha
+uv pip install das
 das
 ```
 
