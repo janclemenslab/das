@@ -13,7 +13,7 @@ from .models.encoders import TcnPadding, serialize_encoder_config
 from .models.frontends import PadMode, serialize_frontend_config
 from .whisperseg.catalog import MODEL_OPTIONS
 
-ModeName = Literal["train", "predict", "gui", "convert-legacy"]
+ModeName = Literal["train", "predict", "gui"]
 SplitName = Literal["train", "val", "test"]
 TrainerAccelerator = Literal["auto", "cpu", "cuda", "mps", "tpu"]
 SyllablePostprocessor = Literal["binary_mask", "label_aware_dense"]
@@ -147,8 +147,8 @@ def _bool_or_list_parser(value: bool | str | list[object] | tuple[object, ...]) 
 
 def _mode_parser(value: str) -> ModeName:
     normalized = str(value).strip()
-    if normalized not in {"train", "predict", "gui", "convert-legacy"}:
-        raise ValueError(f"Expected mode to be one of train, predict, gui, convert-legacy, got '{value}'.")
+    if normalized not in {"train", "predict", "gui"}:
+        raise ValueError(f"Expected mode to be one of train, predict, gui, got '{value}'.")
     return normalized
 
 
@@ -245,7 +245,7 @@ class Config:
         "train",
         help="Command mode.",
         parser=_mode_parser,
-        choices=["train", "predict", "gui", "convert-legacy"],
+        choices=["train", "predict", "gui"],
     )
     data_dir: str = _config_field(
         "",
@@ -289,11 +289,6 @@ class Config:
         f"Available names: {', '.join(MODEL_OPTIONS)}.",
         parser=_initial_model_parser,
         flags=["--initial-model"],
-    )
-    converted_checkpoint: str = _config_field(
-        "",
-        help="Destination checkpoint path for converted legacy DAS models.",
-        flags=["--output"],
     )
     evaluate: bool = _config_field(
         False,
@@ -657,6 +652,9 @@ class Config:
         if not isinstance(payload, Mapping):
             raise ValueError("Expected config payload to be a mapping.")
         payload = dict(payload)
+        # Earlier DAS versions included this empty field in every saved config.
+        if payload.get("converted_checkpoint") == "":
+            del payload["converted_checkpoint"]
         unknown = sorted(set(payload) - cls.field_names())
         if unknown:
             raise ValueError(f"Unknown config keys: {', '.join(unknown)}")
@@ -862,11 +860,6 @@ class Config:
                 raise ValueError("Provide checkpoint for prediction.")
             if Path(self.checkpoint).suffix in {".pt", ".pth"} or self.checkpoint.startswith(("hf://", "nccratliri/")):
                 raise ValueError("Prediction requires a DAS .ckpt or a legacy DAS H5 or Keras model with YAML parameters.")
-        if self.mode == "convert-legacy":
-            if not self.checkpoint:
-                raise ValueError("Provide checkpoint for legacy conversion.")
-            if not self.converted_checkpoint:
-                raise ValueError("Provide --output for legacy conversion.")
         if self.evaluate and self.mode != "predict":
             raise ValueError("evaluate=true is only supported for predict mode.")
 

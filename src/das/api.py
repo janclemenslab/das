@@ -33,7 +33,7 @@ from .data.audio_dir import (
     _resample_audio_array,
     _resolve_chunk_stride,
 )
-from .das_legacy import is_legacy_model_source, legacy_to_das_model, load_legacy_predictor
+from .das_legacy import is_legacy_model_source, load_legacy_predictor
 from .models import DASModel
 from .models.frontends import frontend_hop_seconds, normalize_frontend_config
 from . import prediction_results
@@ -907,34 +907,6 @@ def _load_checkpoint_metadata(source: str) -> dict[str, object]:
     checkpoint = torch.load(source, map_location="cpu", mmap=True)
     metadata = checkpoint.get("das")
     return metadata if isinstance(metadata, dict) else {}
-
-
-def convert_legacy_checkpoint(source: str, destination: str) -> str:
-    metadata = {
-        "version": 1,
-        "converted_from": "legacy_das",
-    }
-    model, params = legacy_to_das_model(source, checkpoint_metadata=metadata)
-    metadata["predict"] = {
-        "num_time_steps": int(params["nb_hist"]),
-        "chunk_stride": int(params["stride"]),
-        "legacy_data_padding": int(params.get("data_padding", 0) or 0),
-        "batch_size": None,
-        "fill_gap_ms": None,
-        "min_syllable_ms": None,
-    }
-    model.checkpoint_metadata = metadata
-
-    output_path = Path(destination).expanduser()
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    checkpoint: dict[str, object] = {
-        "state_dict": model.state_dict(),
-        "hyper_parameters": dict(model.hparams),
-        "das": dict(model.checkpoint_metadata),
-        "pytorch-lightning_version": L.__version__,
-    }
-    torch.save(checkpoint, output_path)
-    return str(output_path)
 
 
 def _infer_samplerate_for_config(data_dir: str, config: Config) -> int:

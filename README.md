@@ -120,16 +120,6 @@ das predict \
   --output-dir /path/to/predictions
 ```
 
-Legacy H5 TCN models supported by the native loader can also be converted once to a Torch checkpoint that loads through `DASModel.load_from_checkpoint()`:
-
-```shell
-das convert-legacy \
-  --checkpoint /path/to/test \
-  --output /path/to/test.ckpt
-```
-
-The converted checkpoint can then be passed to `das predict` like any native checkpoint.
-
 WhisperSeg uses DAS `.ckpt` checkpoints for training and prediction. The GUI's **Initial model** and **Checkpoint** selectors include the Tiny, Small and Large multispecies [WhisperSeg-AER models](https://huggingface.co/DAS-DeepAudioSegmenter/whisperseg-aer). The CLI accepts the same model names with `--initial-model` and `--checkpoint`. DAS downloads the selected checkpoint on first use and keeps it in the Hugging Face cache:
 
 ```shell

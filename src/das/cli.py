@@ -6,7 +6,7 @@ import sys
 from time import sleep
 
 from . import __version__
-from .api import convert_legacy_checkpoint, predict, train
+from .api import predict, train
 from .config import Config, builtin_config_help, format_config_yaml, save_config
 
 
@@ -126,10 +126,6 @@ _COMMAND_CONFIG_FIELDS: dict[str, tuple[str, ...]] = {
         "syllable_postprocessor",
         "syllable_tolerance_ms",
     ),
-    "convert-legacy": (
-        "checkpoint",
-        "converted_checkpoint",
-    ),
     "gui": (),
 }
 
@@ -164,7 +160,6 @@ def _command_descriptions() -> dict[str, str]:
     return {
         "train": "Train a model on annotated audio.",
         "predict": "Run inference and optionally evaluate against annotation CSV files.",
-        "convert-legacy": "Convert a legacy DAS H5/YAML model to a native Torch checkpoint.",
         "gui": "Deprecated alias for das [source].",
         "version": "Show the installed DAS version.",
     }
@@ -268,7 +263,7 @@ def _print_startup_banner() -> None:
         f"{_ASCII_ICON}\n\n"
         f"DAS {__version__}\n"
         "Starting the GUI.\n"
-        "Other commands: das train, das predict, das convert-legacy, das version. "
+        "Other commands: das train, das predict, das version. "
         "Use das <command> --help for options.\n"
     )
 
@@ -358,10 +353,6 @@ def cli_main(argv: list[str] | None = None):
     if config.mode == "predict":
         result = predict(config, verbose=True)
         return 0 if called_from_console else result
-    if config.mode == "convert-legacy":
-        output = convert_legacy_checkpoint(config.checkpoint, config.converted_checkpoint)
-        print(output)
-        return 0 if called_from_console else output
     raise ValueError(f"Unsupported config mode '{config.mode}'.")
 
 

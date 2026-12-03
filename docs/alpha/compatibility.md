@@ -8,7 +8,7 @@
 | DAS-style TCN | Train from scratch and predict from native DAS `.ckpt` files. The Fly and Zebra Finch presets cover classic DAS configurations. |
 | TweetyNet | Train from scratch and predict from native DAS `.ckpt` files. A separate preset selects this encoder. |
 | WhisperSeg-AER | Fine-tune and predict with DAS WhisperSeg `.ckpt` files. The named Tiny, Small, and Large multispecies models download on first use. |
-| Legacy DAS | Predict with H5 weights and adjacent YAML parameters. Convert compatible H5 TCN models to native `.ckpt` files with `das convert-legacy`. Install `das[legacy]` for the Keras fallback and `.keras` archives. |
+| Legacy DAS | Predict with H5 weights and adjacent YAML parameters. Install `das[legacy]` for the Keras fallback and `.keras` archives. |
 
 Native DAS models offer raw, STFT, mel, convolutional, ConvResNet, and Sinc frontends and linear, LSTM, convolutional, and attention decoders. Converted DAS checkpoints can also use legacy STFT and upsampling layers.
 

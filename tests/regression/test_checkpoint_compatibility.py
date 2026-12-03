@@ -35,21 +35,17 @@ def test_pre_ssl_removal_checkpoints_preserve_predictions(kind, named_layers, tm
                 weights[new].move(old, new)
             weights.attrs["layer_names"] = np.asarray(names + ["dense"], dtype="S")
 
-    sources = [source]
-    if kind != "native":
-        sources.append(Path(api.convert_legacy_checkpoint(str(source), str(tmp_path / "converted.ckpt"))))
-    for checkpoint in sources:
-        model, runtime = api._load_predict_model(str(checkpoint), config=Config())
-        model.cpu().eval()
-        with torch.inference_mode():
-            logits, output_lengths = model(inputs, lengths)
-        torch.testing.assert_close(logits, expected_logits, rtol=1e-5, atol=1e-6)
-        assert torch.equal(output_lengths, expected_lengths)
-        assert runtime.class_names == ["noise", "song"]
-        assert runtime.sr == 10_000
-        assert runtime.num_time_steps == 32
-        assert runtime.chunk_stride == (16 if kind == "native" else 32)
-        assert runtime.hop_seconds == 1 / 10_000
+    model, runtime = api._load_predict_model(str(source), config=Config())
+    model.cpu().eval()
+    with torch.inference_mode():
+        logits, output_lengths = model(inputs, lengths)
+    torch.testing.assert_close(logits, expected_logits, rtol=1e-5, atol=1e-6)
+    assert torch.equal(output_lengths, expected_lengths)
+    assert runtime.class_names == ["noise", "song"]
+    assert runtime.sr == 10_000
+    assert runtime.num_time_steps == 32
+    assert runtime.chunk_stride == (16 if kind == "native" else 32)
+    assert runtime.hop_seconds == 1 / 10_000
 
 
 @pytest.mark.parametrize("fmin", [0.0, 100.0])

@@ -240,7 +240,7 @@ def test_train_parse_errors_still_show_usage(capsys: pytest.CaptureFixture[str])
     assert exc_info.value.code == 2
 
     error_text = capsys.readouterr().err
-    assert "usage: das [-h] {train,predict,convert-legacy,gui,version} ..." in error_text
+    assert "usage: das [-h] {train,predict,gui,version} ..." in error_text
     assert "unrecognized arguments: --does-not-exist" in error_text
 
 

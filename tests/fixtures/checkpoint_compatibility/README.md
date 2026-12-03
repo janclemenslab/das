@@ -5,8 +5,7 @@ a native Torch checkpoint whose training metadata includes the former
 
 The legacy weights use NumPy seed 1234; reference inputs use NumPy seed 42.
 The native model uses Torch seed 42. Outputs were captured in evaluation mode
-with the unchanged model implementations. The regression check also converts
-both legacy fixtures and compares their native checkpoint outputs.
+with the unchanged model implementations.
 
 `menagerie-0.33.json` records class names and per-class probabilities from
 DAS 0.33.0 with the Keras Torch backend. Each model ran on the two deterministic
