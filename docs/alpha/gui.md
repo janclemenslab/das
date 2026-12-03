@@ -1,6 +1,6 @@
 # GUI
 
-Run `das` or `das gui` to open the xarray-behave annotation window. Open one audio file and its annotation CSV at a time. The DAS GUI has no recording-folder or project navigation; training can still read a folder of WAV files.
+Run `das` (or `uvx das` with uv) to open the annotation window. The older `das gui` command prints a deprecation notice and opens the same window after four seconds. Open one audio file and its annotation CSV at a time. The DAS GUI has no recording-folder or project navigation; training can still read a folder of WAV files.
 
 Pass an audio file or ethodrome dataset folder directly with `das /path/to/source`. Add `--skip-dialog` to open it without the loading dialog. Run `das gui --help` to see the available options.
 

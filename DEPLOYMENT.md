@@ -29,7 +29,7 @@ Double-clicking the app or running its executable without arguments opens the xa
 dist/DAS.app/Contents/MacOS/DAS --help
 dist/DAS.app/Contents/MacOS/DAS train --config train.yaml
 dist/DAS.app/Contents/MacOS/DAS predict --config predict.yaml
-dist/DAS.app/Contents/MacOS/DAS gui recording.wav
+dist/DAS.app/Contents/MacOS/DAS recording.wav
 ```
 
 Zip the app without losing its bundle metadata:
@@ -64,7 +64,7 @@ Smoke-test the result:
 ```shell
 dist/das/das --help
 dist/das/das train --print-config
-dist/das/das gui
+dist/das/das
 ```
 
 For a single-file executable, use:

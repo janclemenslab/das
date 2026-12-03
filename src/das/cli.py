@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import MISSING, fields
 import sys
+from time import sleep
 
 from . import __version__
 from .api import convert_legacy_checkpoint, predict, train
@@ -164,7 +165,7 @@ def _command_descriptions() -> dict[str, str]:
         "train": "Train a model on annotated audio.",
         "predict": "Run inference and optionally evaluate against annotation CSV files.",
         "convert-legacy": "Convert a legacy DAS H5/YAML model to a native Torch checkpoint.",
-        "gui": "Launch the GUI.",
+        "gui": "Deprecated alias for das [source].",
         "version": "Show the installed DAS version.",
     }
 
@@ -336,11 +337,20 @@ def cli_main(argv: list[str] | None = None):
         build_parser().parse_args(raw_argv)
         _print_version()
         return 0
+    explicit_gui = raw_argv[0] == "gui"
     if raw_argv[0] not in _command_descriptions() and raw_argv[0] not in ("-h", "--help"):
         raw_argv.insert(0, "gui")
     config = parse_command_config(raw_argv)
 
     if raw_argv[0] == "gui":
+        if explicit_gui:
+            print(
+                "'das gui' is deprecated. Use 'das' or 'uvx das' to open the GUI. "
+                "Starting the GUI in 4 seconds.",
+                file=sys.stderr,
+                flush=True,
+            )
+            sleep(4)
         return _launch_gui(["das", *raw_argv], startup_config=config)
     if config.mode == "train":
         result = train(config, verbose=True)

@@ -4,21 +4,32 @@ DAS 1.0a6 segments and annotates audio with Conformer, TCN, TweetyNet, and Whisp
 For AI agents using DAS, see the [DAS 1.0 agent guide](DAS_AGENT_GUIDE.md).
 
 
-## Installation
+## Run DAS
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, the recommended launcher for the DAS 1.0 annotation GUI on macOS, Linux, and Windows is:
 
 ```shell
-conda create -y -n das -c conda-forge python=3.14 uv
-conda activate das
-uv pip install "das==1.0a6"
+uvx das
 ```
 
-The standard install includes the annotation GUI and the Train and Predict dialogs. Python 3.14 is the default. DAS also supports Python 3.12 and 3.13. With uv installed, you can also launch directly with `uvx --python 3.14 --from "das==1.0a6" das`.
-
-For development with the two alpha checkouts side by side, run this from `das.alpha` to install both packages and the DAS test and docs extras:
+uv manages the environment automatically. During the 1.0 alpha, a fresh `uvx das` can select the stable 0.33 series. Check with `uvx das version`. To launch **this alpha** now, run this from the directory containing both checkouts:
 
 ```shell
-uv pip install -e ../xarray-behave.alpha -e ".[dev,doc]"
+uvx --python 3.14 --from ./das.alpha --with ./xarray-behave.alpha das
 ```
+
+Once 1.0a6 is published on PyPI, use `uvx das@1.0a6` to select it explicitly. For a persistent `das` command or a named conda environment, see the [quickstart](docs/alpha/quickstart.md).
+
+## Development
+
+From `das.alpha`, create a local environment and install both checkouts in editable mode:
+
+```shell
+uv venv --python 3.14
+uv pip install --python .venv -e ../xarray-behave.alpha -e ".[dev,doc]"
+```
+
+Run `uv run --no-sync das` to open the GUI or `uv run --no-sync pytest` to run the tests in that environment. DAS also supports Python 3.12 and 3.13.
 
 When upgrading PyTorch in an environment that also has torchvision installed, upgrade them together:
 
@@ -28,8 +39,6 @@ uv pip check
 ```
 
 Mismatched PyTorch and torchvision binaries can cause an [MPS crash at shutdown](https://github.com/pytorch/pytorch/issues/188812).
-
-The GUI uses xarray-behave. Run `das` or `das gui` to open the single-file annotation view and its Train and Predict dialogs.
 
 ## Usage
 Python API:

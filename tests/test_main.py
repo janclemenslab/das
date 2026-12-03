@@ -302,7 +302,7 @@ def test_top_level_help_lists_commands(capsys: pytest.CaptureFixture[str]):
     assert "train               Train a model on annotated audio." in help_text
     assert "label" not in help_text
     assert "embed" not in help_text
-    assert "gui                 Launch the GUI." in help_text
+    assert "gui                 Deprecated alias for das [source]." in help_text
     assert "version             Show the installed DAS version." in help_text
 
 
@@ -827,18 +827,28 @@ def test_parse_command_config_save_config_writes_flat_yaml(tmp_path: Path):
     assert "data" not in saved
 
 
-def test_cli_main_passes_config_object_to_gui(monkeypatch: pytest.MonkeyPatch):
+def test_gui_alias_warns_and_waits_before_launch(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
     launch_args = {}
+    calls = []
+
+    def fake_sleep(seconds):
+        notice = capsys.readouterr().err
+        assert "'das gui' is deprecated" in notice
+        assert "'uvx das'" in notice
+        calls.append(seconds)
 
     def fake_launch_gui(argv, *, startup_config=None):
+        calls.append("launch")
         launch_args["argv"] = argv
         launch_args["startup_config"] = startup_config
         return 23
 
+    monkeypatch.setattr(cli, "sleep", fake_sleep)
     monkeypatch.setattr(cli, "_launch_gui", fake_launch_gui)
 
     result = cli.cli_main(["gui"])
 
+    assert calls == [4, "launch"]
     assert result == 23
     assert launch_args["argv"] == ["das", "gui"]
     assert isinstance(launch_args["startup_config"], Config)
@@ -867,6 +877,8 @@ def test_gui_cli_passes_source_and_viewer_options(monkeypatch: pytest.MonkeyPatc
     from types import ModuleType
 
     seen = []
+    delays = []
+    monkeypatch.setattr(cli, "sleep", delays.append)
     app = ModuleType("xarray_behave.gui.app")
     app.main_das = lambda **kwargs: seen.append(kwargs)
     monkeypatch.setitem(sys.modules, "xarray_behave.gui.app", app)
@@ -876,6 +888,7 @@ def test_gui_cli_passes_source_and_viewer_options(monkeypatch: pytest.MonkeyPatc
         "--spec-freq-min", "100", "--spec-freq-max", "2000",
     ])
 
+    assert delays == ([4] if command else [])
     assert seen == [{
         "source": source,
         "skip_dialog": True,

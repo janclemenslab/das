@@ -61,8 +61,8 @@ markers = [
 ]
 
 [tool.ruff]
-line-length = 128
 show-fixes = true
+line-length = 196
 
 [tool.ruff.lint]
 extend-select = ["C4", "NPY", "PD"]
