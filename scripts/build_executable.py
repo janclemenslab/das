@@ -75,6 +75,8 @@ def build_pyinstaller_args(name: str, onefile: bool, app: bool = False) -> list[
         str(ROOT / "build" / "pyinstaller"),
         "--paths",
         str(ROOT / "src"),
+        "--additional-hooks-dir",
+        str(ROOT / "scripts" / "pyinstaller_hooks"),
         "--add-data",
         f"{PRESETS}{os.pathsep}das/presets",
         "--windowed" if app and sys.platform == "darwin" else "--console",
