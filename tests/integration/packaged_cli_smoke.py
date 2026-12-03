@@ -45,7 +45,8 @@ def main():
     assert yaml.safe_load(run("predict-config", ["predict", "--print-config"]))["mode"] == "predict"
     assert "Launch the GUI." in run("gui-help", ["gui", "--help"])
     run("convert-legacy-help", ["convert-legacy", "--help"])
-    run("invalid-command", ["unknown-command"], 2)
+    run("invalid-option", ["train", "--unknown-option"], 2)
+    run("missing-recording", ["missing-recording.wav", "--skip-dialog"], 1)
 
     audio = work / "audio"
     audio.mkdir()

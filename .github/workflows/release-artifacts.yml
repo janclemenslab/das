@@ -69,9 +69,9 @@ jobs:
         run: conda run -n das-release python scripts/build_executable.py ${{ matrix.build_args }}
 
       - name: Smoke-test executable
-        run: |
-          "${{ matrix.executable }}" --help
-          "${{ matrix.executable }}" train --config fly --print-config > smoke-config.yaml
+        run: >-
+          conda run -n das-release python tests/integration/packaged_cli_smoke.py
+          "${{ matrix.executable }}" "$RUNNER_TEMP/packaged-cli"
 
       - name: Package artifact
         id: package
