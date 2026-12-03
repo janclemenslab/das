@@ -18,7 +18,7 @@ Timestamp resolution is the frontend hop (typically 4 ms). Do not add a tokenize
 - Preserve exact CSV/JSON intervals, including nested and same-class overlaps.
 - Support CLI, Python API, checkpoints, and the training GUI.
 - Generated boundaries are authoritative. Do not apply gap filling, minimum-duration filtering, or postprocessing tuning.
-- Reject legacy `npy_dir` training for this decoder because dense labels cannot preserve exact interval multiplicity.
+- Require annotation rows for this decoder because dense labels cannot preserve exact interval multiplicity.
 - Use the decoder with native DAS frontends/encoders; WhisperSeg remains a separate backend.
 
 ## Implementation
@@ -42,7 +42,7 @@ Timestamp resolution is the frontend hop (typically 4 ms). Do not add a tokenize
 - Build triples directly from annotation rows rather than dense frame labels. Clip annotations to the chunk, round both boundaries to the nearest frontend frame, retain point events at one timestamp, and enforce at least one frame for segment classes.
 - Sort triples deterministically by onset, offset, and class. This permits overlapping and nested intervals because only onsets—not prior offsets—must be nondecreasing.
 - Raise a clear error if a chunk contains more than `(max_length - 2) // 3` annotations. Never truncate labels silently.
-- Reject `decoder_type=timestamp` when the training source is `npy_dir`.
+- Reject `decoder_type=timestamp` for prebuilt datasets with dense labels.
 
 ### Constrained generation
 

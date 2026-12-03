@@ -2,6 +2,7 @@ from pathlib import Path
 import threading
 from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
@@ -55,42 +56,26 @@ def _write_legacy_fixture(tmp_path: Path, name: str = "test") -> Path:
     return trunk
 
 
-def _write_npy_dir_fixture(
+def _write_legacy_store_fixture(
     tmp_path: Path,
-    name: str = "legacy.npy",
     samplerate: int = 16_000,
     channels: int = 1,
 ) -> Path:
-    root = tmp_path / name
-    root.mkdir()
-    np.save(
-        root / "attrs.npy",
-        {
-            "class_names": ["noise", "song"],
-            "class_types": ["segment", "segment"],
-            "samplerate_x_Hz": samplerate,
-            "samplerate_y_Hz": samplerate,
-        },
-        allow_pickle=True,
-    )
-
-    for split, samples in {"train": 128, "val": 64, "test": 64}.items():
-        split_dir = root / split
-        split_dir.mkdir()
-        if channels == 1:
-            x = np.zeros((samples,), dtype=np.float16)
-            x[8:16] = 0.5
-        else:
-            x = np.zeros((samples, channels), dtype=np.float16)
-            x[8:16, 0] = 0.5
-        y = np.zeros((samples, 2), dtype=np.float16)
-        y[:, 0] = 1.0
-        y[24:40, 0] = 0.0
-        y[24:40, 1] = 1.0
-        np.save(split_dir / "x.npy", x)
-        np.save(split_dir / "y.npy", y)
-
-    return root
+    path = tmp_path / "legacy.h5"
+    with h5py.File(path, "w") as store:
+        store.attrs.update(
+            class_names=["noise", "song"], class_types=["segment", "segment"],
+            samplerate_x_Hz=samplerate, samplerate_y_Hz=samplerate,
+        )
+        for split, samples in {"train": 128, "val": 64, "test": 64}.items():
+            group = store.create_group(split)
+            shape = (samples,) if channels == 1 else (samples, channels)
+            group.create_dataset("x", data=np.zeros(shape, dtype=np.float16))
+            y = np.zeros((samples, 2), dtype=np.float16)
+            y[:, 0] = 1.0
+            y[24:40] = (0, 1)
+            group.create_dataset("y", data=y)
+    return path
 
 
 def test_build_parser_has_train_predict_and_gui_subcommands():
@@ -1836,9 +1821,9 @@ def test_log_datamodule_split_stats_formats_summary(capsys: pytest.CaptureFixtur
     assert "1.23" in output
 
 
-def test_train_supports_npy_dir_training(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_train_supports_multichannel_legacy_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     model_kwargs = {}
-    data_dir = _write_npy_dir_fixture(tmp_path, channels=2)
+    data_dir = _write_legacy_store_fixture(tmp_path, channels=2)
 
     class FakeModel:
         def __init__(self, **kwargs):
@@ -1887,7 +1872,7 @@ def test_train_supports_npy_dir_training(tmp_path: Path, monkeypatch: pytest.Mon
 def test_train_configures_native_early_stopping_patience(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     trainer_kwargs = {}
     early_stopping_kwargs = {}
-    data_dir = _write_npy_dir_fixture(tmp_path)
+    data_dir = _write_legacy_store_fixture(tmp_path)
 
     class FakeModel:
         def __init__(self, **kwargs):
@@ -1938,7 +1923,7 @@ def test_train_configures_native_early_stopping_patience(tmp_path: Path, monkeyp
 def test_train_can_disable_native_early_stopping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     trainer_kwargs = {}
     early_stopping_calls = []
-    data_dir = _write_npy_dir_fixture(tmp_path)
+    data_dir = _write_legacy_store_fixture(tmp_path)
 
     class FakeModel:
         def __init__(self, **kwargs):
@@ -2120,18 +2105,16 @@ def test_predict_uses_checkpoint_metadata_and_predict_config(
     assert "Total instances: 0" in output
 
 
-def test_predict_rejects_npy_dir_data_dir(tmp_path: Path):
-    data_dir = _write_npy_dir_fixture(tmp_path)
+@pytest.mark.parametrize("command", [api.train, api.predict, api.evaluate])
+def test_rejects_legacy_npy_dataset_folders(tmp_path: Path, command):
+    train_dir = tmp_path / "train"
+    train_dir.mkdir()
+    (tmp_path / "attrs.npy").touch()
+    (train_dir / "x.npy").touch()
+    (train_dir / "y.npy").touch()
 
-    with pytest.raises(ValueError, match="Legacy npy_dir datasets are only supported for `das train`"):
-        api.predict(
-            Config(
-                mode="predict",
-                data_dir=str(data_dir),
-                checkpoint="model.ckpt",
-                output_dir="predictions",
-            )
-        )
+    with pytest.raises(ValueError, match=r"no longer supports legacy \.npy dataset folders"):
+        command(data_dir=str(tmp_path), checkpoint="model.ckpt", output_dir=str(tmp_path / "output"))
 
 
 def test_predict_accepts_raw_audio_and_returns_annotations(monkeypatch: pytest.MonkeyPatch, capsys):

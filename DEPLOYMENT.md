@@ -9,10 +9,10 @@ Build on the same operating system and CPU architecture that you want to distrib
 Create a clean release environment, then install DAS with the GUI dependencies and PyInstaller:
 
 ```shell
-conda create -y -n das-release python=3.12 uv
+conda create -y -n das-release -c conda-forge python=3.14 uv
 conda activate das-release
 uv pip install -e ".[gui]"
-uv pip install pyinstaller
+uv pip install nnAudio pyinstaller
 ```
 
 ### macOS app

@@ -15,37 +15,42 @@ from torch import nn
 from ..models.tcn import TemporalConvNet
 
 
-def is_legacy_model_source(source: str) -> bool:
+def _legacy_source_files(source: str | Path) -> tuple[Path, Path, Path] | None:
     path = Path(source).expanduser()
-    if path.suffix == ".ckpt":
-        return False
+    suffix = path.suffix.lower()
+    if suffix in {".h5", ".hdf5", ".keras"}:
+        trunk = path.with_name(path.stem.removesuffix("_model"))
+        models = [path]
+    else:
+        trunk = path.with_name(path.stem.removesuffix("_params")) if suffix == ".yaml" else path
+        models = [trunk.with_name(trunk.name + ending) for ending in ("_model.h5", "_model.keras", ".h5", ".keras")]
+    params_files = [path] if suffix == ".yaml" else [trunk.with_name(trunk.name + ending) for ending in ("_params.yaml", ".yaml")]
+    for model_path in models:
+        if model_path.is_file():
+            for params_path in params_files:
+                if params_path.is_file():
+                    return trunk, model_path, params_path
+    return None
 
-    if path.name.endswith("_model.h5"):
-        trunk = path.with_name(path.name[: -len("_model.h5")])
-        return trunk.with_name(f"{trunk.name}_params.yaml").exists()
 
-    return path.with_name(f"{path.name}_model.h5").exists() and path.with_name(f"{path.name}_params.yaml").exists()
+def is_legacy_model_source(source: str) -> bool:
+    return _legacy_source_files(source) is not None
 
 
 def resolve_legacy_trunk(source: str) -> Path:
-    path = Path(source).expanduser()
-    if path.name.endswith("_model.h5"):
-        trunk = path.with_name(path.name[: -len("_model.h5")])
-    else:
-        trunk = path
+    return _require_legacy_source(source)[0]
 
-    model_path = trunk.with_name(f"{trunk.name}_model.h5")
-    params_path = trunk.with_name(f"{trunk.name}_params.yaml")
-    if not model_path.exists() or not params_path.exists():
-        raise ValueError(
-            f"Legacy DAS source '{source}' must resolve to adjacent '{model_path.name}' and '{params_path.name}' files."
-        )
-    return trunk
+
+def _require_legacy_source(source: str | Path) -> tuple[Path, Path, Path]:
+    files = _legacy_source_files(source)
+    if files is None:
+        raise ValueError(f"Legacy DAS source '{source}' requires a model file and an adjacent parameters YAML file.")
+    return files
 
 
 def load_legacy_params(trunk: str | Path) -> dict:
     trunk = Path(trunk)
-    params_path = trunk.with_name(f"{trunk.name}_params.yaml")
+    params_path = trunk if trunk.suffix.lower() == ".yaml" else trunk.with_name(f"{trunk.name}_params.yaml")
     with params_path.open("r") as handle:
         try:
             params = yaml.unsafe_load(handle)
@@ -230,6 +235,8 @@ def _load_legacy_h5_weights(model: LegacyTorchTCNModel, model_path: Path) -> Non
         if model.frontend is not None and "trainable_stft" in weights_root:
             real = np.asarray(weights_root["trainable_stft"]["trainable_stft"]["real_kernels:0"])
             imag = np.asarray(weights_root["trainable_stft"]["trainable_stft"]["imag_kernels:0"])
+            if not np.isfinite(real).all() or not np.isfinite(imag).all():
+                raise ValueError("The legacy model has non-finite STFT weights.")
             real = np.squeeze(real, axis=(1, 2)).T[:, np.newaxis, :]
             imag = np.squeeze(imag, axis=(1, 2)).T[:, np.newaxis, :]
             with torch.no_grad():
@@ -272,16 +279,19 @@ def _load_legacy_h5_weights(model: LegacyTorchTCNModel, model_path: Path) -> Non
 
 
 class LegacyDASPredictor(L.LightningModule):
-    def __init__(self, model: LegacyTorchTCNModel, num_classes: int):
+    def __init__(self, model: nn.Module, num_classes: int, num_channels: int = 1):
         super().__init__()
         self.model = model
         self.num_classes = int(num_classes)
+        self.num_channels = int(num_channels)
 
     def forward(self, inputs: torch.Tensor, input_lengths: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         if inputs.ndim == 2:
             inputs = inputs.unsqueeze(-1)
-        elif inputs.ndim != 3:
-            raise ValueError(f"Legacy DAS predictor expects [B, T] or [B, T, C], got {tuple(inputs.shape)}.")
+        elif inputs.ndim == 3 and inputs.shape[1] == self.num_channels:
+            inputs = inputs.transpose(1, 2)
+        if inputs.ndim != 3 or inputs.shape[-1] != self.num_channels:
+            raise ValueError(f"Legacy DAS predictor expects {self.num_channels} audio channels, got {tuple(inputs.shape)}.")
 
         if input_lengths is None:
             input_lengths = torch.full((inputs.shape[0],), inputs.shape[1], device=inputs.device, dtype=torch.long)
@@ -303,14 +313,31 @@ class LegacyDASPredictor(L.LightningModule):
         return self.forward(inputs, input_lengths)
 
 
-def load_legacy_predictor(source: str) -> tuple[LegacyDASPredictor, dict[str, object]]:
-    trunk = resolve_legacy_trunk(source)
-    params = normalize_legacy_params(load_legacy_params(trunk))
+def _load_native_model(model_path: Path, params: dict) -> LegacyTorchTCNModel:
+    if model_path.suffix.lower() == ".keras":
+        raise ValueError("Keras model files require the DAS legacy extra.")
     _validate_legacy_params(params)
-
     model = LegacyTorchTCNModel(params)
-    _load_legacy_h5_weights(model, trunk.with_name(f"{trunk.name}_model.h5"))
-    model.eval()
+    _load_legacy_h5_weights(model, model_path)
+    return model
+
+
+def load_legacy_predictor(source: str) -> tuple[LegacyDASPredictor, dict[str, object]]:
+    _, model_path, params_path = _require_legacy_source(source)
+    saved_params = load_legacy_params(params_path)
+    try:
+        params = normalize_legacy_params(saved_params)
+        model = _load_native_model(model_path, params)
+        num_channels = params["nb_freq"]
+    except (ValueError, KeyError, TypeError, OSError, RuntimeError) as native_error:
+        from .keras_predict import load_keras_model
+
+        try:
+            model, params, num_channels = load_keras_model(model_path, saved_params)
+        except ImportError as exc:
+            raise ValueError(f"{native_error} Install `das[legacy]` for Keras compatibility.") from exc
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError, AttributeError) as exc:
+            raise ValueError(f"Could not load legacy DAS model '{model_path}'. {native_error} Keras: {exc}") from exc
 
     runtime = {
         "sr": float(params["samplerate_x_Hz"]),
@@ -322,7 +349,7 @@ def load_legacy_predictor(source: str) -> tuple[LegacyDASPredictor, dict[str, ob
         "class_names": list(params["class_names"]),
         "class_types": list(params["class_types"]),
     }
-    predictor = LegacyDASPredictor(model=model, num_classes=params["nb_classes"])
+    predictor = LegacyDASPredictor(model=model, num_classes=params["nb_classes"], num_channels=num_channels)
     predictor.eval()
     return predictor, runtime
 
@@ -330,12 +357,9 @@ def load_legacy_predictor(source: str) -> tuple[LegacyDASPredictor, dict[str, ob
 def legacy_to_das_model(source: str, *, checkpoint_metadata: dict[str, object] | None = None):
     from ..models import DASModel
 
-    trunk = resolve_legacy_trunk(source)
-    params = normalize_legacy_params(load_legacy_params(trunk))
-    _validate_legacy_params(params)
-
-    legacy_model = LegacyTorchTCNModel(params)
-    _load_legacy_h5_weights(legacy_model, trunk.with_name(f"{trunk.name}_model.h5"))
+    _, model_path, params_path = _require_legacy_source(source)
+    params = normalize_legacy_params(load_legacy_params(params_path))
+    legacy_model = _load_native_model(model_path, params)
 
     sr = float(params["samplerate_x_Hz"])
     upsample_factor = int(legacy_model.output_stride) if legacy_model.frontend is not None and legacy_model.upsample else 1

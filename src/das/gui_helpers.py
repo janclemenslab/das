@@ -6,8 +6,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-import numpy as np
-
 from .config import Config, format_config_yaml, load_yaml_config_mapping, save_config
 from .data.audio_dir import (
     _audio_files_from_filepath_annotations,
@@ -15,8 +13,8 @@ from .data.audio_dir import (
     _drop_annotation_boundary_rows,
     _read_annotation_tables,
     audio_file_info,
+    reject_legacy_npy_dir,
 )
-from .data.npy_dir import is_npy_dir, load_npy_dir_attrs
 
 FRONTEND_OPTIONS = ["raw", "stft", "mel", "conv", "conv_resnet", "whisperseg"]
 DAS_FRONTEND_OPTIONS = ["raw", "stft", "mel", "conv", "conv_resnet"]
@@ -794,27 +792,10 @@ def describe_dataset_path(data_dir: str) -> dict[str, object]:
     if not root.is_dir():
         return {"status": "error", "error": f"Data path '{root}' is not a directory."}
 
-    if is_npy_dir(root):
-        attrs = load_npy_dir_attrs(root)
-        split_names: list[str] = []
-        total_samples = 0
-        for split in ("train", "val", "test"):
-            x_path = root / split / "x.npy"
-            if x_path.exists():
-                split_names.append(split)
-                total_samples += int(np.load(x_path, mmap_mode="r").shape[0])
-        samplerate = float(attrs.get("samplerate_x_Hz", 1.0))
-        classes = [str(name) for name in attrs.get("class_names", [])]
-        return {
-            "status": "ok",
-            "dataset_type": "npy_dir",
-            "path": str(root),
-            "splits": split_names,
-            "classes": classes,
-            "total_duration_seconds": total_samples / samplerate if samplerate > 0 else 0.0,
-            "total_duration_human": _format_duration(total_samples / samplerate if samplerate > 0 else 0.0),
-            "note": "Instance counts are not available for npy_dir datasets.",
-        }
+    try:
+        reject_legacy_npy_dir(root)
+    except ValueError as exc:
+        return {"status": "error", "error": str(exc)}
 
     audio_file_count = 0
     annotated_audio_file_count = 0

@@ -250,8 +250,8 @@ class Config:
     data_dir: str = _config_field(
         "",
         help=(
-            "Directory with audio files or npy_dir data. For training, this may also be a Hugging Face "
-            "owner/dataset ID. Presets: " + ", ".join(TRAIN_DATASET_HF_OPTIONS) + "."
+            "Audio file or directory with audio files. Training also accepts prebuilt H5/Zarr datasets "
+            "or a Hugging Face owner/dataset ID. Presets: " + ", ".join(TRAIN_DATASET_HF_OPTIONS) + "."
         ),
     )
     audio_dataset: str | None = _config_field(
@@ -280,7 +280,8 @@ class Config:
     )
     checkpoint: str = _config_field(
         "",
-        help="DAS .ckpt, legacy H5/YAML trunk, WhisperSeg AER model, or Whisper speech transcription with word timestamps. "
+        help="DAS .ckpt, legacy H5 or Keras model with YAML parameters, WhisperSeg AER model, "
+        "or Whisper speech transcription with word timestamps. "
         f"Available names: {', '.join(MODEL_OPTIONS)}, {', '.join(ASR_MODEL_OPTIONS)}.",
     )
     initial_model: str = _config_field(
@@ -866,7 +867,7 @@ class Config:
             if not self.checkpoint:
                 raise ValueError("Provide checkpoint for prediction.")
             if Path(self.checkpoint).suffix in {".pt", ".pth"} or self.checkpoint.startswith(("hf://", "nccratliri/")):
-                raise ValueError("Prediction requires a DAS .ckpt or legacy DAS H5/YAML checkpoint.")
+                raise ValueError("Prediction requires a DAS .ckpt or a legacy DAS H5 or Keras model with YAML parameters.")
         if self.mode == "convert-legacy":
             if not self.checkpoint:
                 raise ValueError("Provide checkpoint for legacy conversion.")

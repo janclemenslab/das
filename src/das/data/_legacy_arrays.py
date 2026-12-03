@@ -1,5 +1,6 @@
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from tempfile import TemporaryDirectory
+from typing import Optional, Sequence
 
 import lightning as L
 import numpy as np
@@ -17,28 +18,7 @@ from .audio_dir import (
 )
 
 
-def is_npy_dir(path: str | Path) -> bool:
-    root = Path(path)
-    if not root.is_dir():
-        return False
-    if not (root / "attrs.npy").exists():
-        return False
-    return (root / "train" / "x.npy").exists() and (root / "train" / "y.npy").exists()
-
-
-def load_npy_dir_attrs(path: str | Path) -> dict[str, Any]:
-    root = Path(path)
-    attrs_path = root / "attrs.npy"
-    if not attrs_path.exists():
-        raise ValueError(f"No attrs.npy file was found in '{root}'.")
-
-    attrs = np.load(attrs_path, allow_pickle=True).item()
-    if not isinstance(attrs, dict):
-        raise ValueError(f"Expected attrs.npy in '{root}' to contain a dict, got {type(attrs).__name__}.")
-    return attrs
-
-
-class NPYDirGenerator(Dataset):
+class _LegacyArrayDataset(Dataset):
     def __init__(
         self,
         *,
@@ -154,29 +134,25 @@ class NPYDirGenerator(Dataset):
         return chunk, input_length, labels, target_length
 
 
-class NPYDirDataModule(L.LightningDataModule):
+class LegacyStoreDataModule(L.LightningDataModule):
     def __init__(
         self,
         *,
-        data_dir: str,
+        directory: TemporaryDirectory,
+        attrs: dict[str, object],
         batch_size: int = 32,
         num_time_steps: int = 512,
         chunk_stride: int | None = None,
         hop_s: float = 0.001,
-        class_names: Optional[Sequence[str]] = None,
         num_workers: Optional[int] = 2,
         persistent_workers: bool = True,
         ignore_class_names: bool = False,
         include_labels: Optional[Sequence[str]] = None,
     ):
         super().__init__()
-        self.save_hyperparameters()
-
-        self.data_dir = Path(data_dir)
-        if not is_npy_dir(self.data_dir):
-            raise ValueError(f"'{self.data_dir}' is not a supported npy_dir dataset.")
-
-        self.attrs = load_npy_dir_attrs(self.data_dir)
+        # Keep the temporary arrays available to the dataloaders until training ends.
+        self._directory = directory
+        self.data_dir = Path(directory.name)
         self.batch_size = int(batch_size)
         self.num_time_steps = int(num_time_steps)
         self.chunk_stride = _resolve_chunk_stride(self.num_time_steps, chunk_stride)
@@ -185,15 +161,15 @@ class NPYDirDataModule(L.LightningDataModule):
         self.persistent_workers = bool(persistent_workers)
         self.ignore_class_names = bool(ignore_class_names)
         self.include_labels = _normalize_include_labels(include_labels)
-        self.samplerate_x_hz = float(self.attrs["samplerate_x_Hz"])
-        self.samplerate_y_hz = float(self.attrs.get("samplerate_y_Hz", self.samplerate_x_hz))
+        self.samplerate_x_hz = float(attrs["samplerate_x_Hz"])
+        self.samplerate_y_hz = float(attrs.get("samplerate_y_Hz", self.samplerate_x_hz))
         train_x_shape = np.load(self.data_dir / "train" / "x.npy", mmap_mode="r").shape
         self.input_num_channels = 1 if len(train_x_shape) == 1 else int(train_x_shape[1])
 
         train_y = np.load(self.data_dir / "train" / "y.npy", mmap_mode="r")
         if train_y.ndim != 2:
             raise ValueError(f"Expected train/y.npy to have shape [time, classes], got {train_y.shape}.")
-        inferred_class_names = [str(name) for name in self.attrs.get("class_names", [])]
+        inferred_class_names = [str(name) for name in attrs.get("class_names", [])]
         if not inferred_class_names:
             inferred_class_names = [f"class_{idx}" for idx in range(train_y.shape[1])]
         if len(inferred_class_names) != int(train_y.shape[1]):
@@ -202,7 +178,7 @@ class NPYDirDataModule(L.LightningDataModule):
             )
         inferred_class_types = _normalize_class_types(
             class_names=inferred_class_names,
-            class_types=self.attrs.get("class_types"),
+            class_types=attrs.get("class_types"),
         )
         label_to_index = {label: index for index, label in enumerate(inferred_class_names) if index != 0 and label != "noise"}
         _validate_include_labels(self.include_labels, set(label_to_index))
@@ -218,16 +194,9 @@ class NPYDirDataModule(L.LightningDataModule):
                 "segment",
                 *[inferred_class_types[label_to_index[label]] for label in self.include_labels],
             ]
-        elif class_names is None:
+        else:
             self.class_names = inferred_class_names
             self.class_types = inferred_class_types
-        else:
-            self.class_names = list(class_names)
-            if len(self.class_names) != int(train_y.shape[1]):
-                raise ValueError(
-                    f"class_names has length {len(self.class_names)}, but train/y.npy has {train_y.shape[1]} columns."
-                )
-            self.class_types = _normalize_class_types(class_names=self.class_names, class_types=inferred_class_types)
         self.num_classes = len(self.class_names)
 
         self.split_paths = {}
@@ -275,7 +244,7 @@ class NPYDirDataModule(L.LightningDataModule):
         if split is None:
             raise ValueError(f"No '{stage}' split was found in '{self.data_dir}'.")
 
-        dataset = NPYDirGenerator(
+        dataset = _LegacyArrayDataset(
             x_path=split["x"],
             y_path=split["y"],
             num_time_steps=self.num_time_steps,

@@ -21,19 +21,18 @@ from .whisperseg.catalog import ASR_MODEL_OPTIONS, MODEL_OPTIONS, resolve_model_
 from .config import Config, SplitName
 from .data import (
     AudioDirDataModule,
-    NPYDirDataModule,
     audio_file_info,
     iter_audio_candidate_paths,
-    is_npy_dir,
     load_audio_array,
-    load_npy_dir_attrs,
     resolve_training_data_dir,
 )
+from .data._legacy_arrays import LegacyStoreDataModule
 from .data.audio_dir import (
     _compute_chunk_starts,
     _normalize_chunk,
     _resample_audio_array,
     _resolve_chunk_stride,
+    reject_legacy_npy_dir,
 )
 from .data.legacy_store import is_legacy_store, materialize_legacy_store
 from .das_legacy import is_legacy_model_source, legacy_to_das_model, load_legacy_predictor
@@ -952,6 +951,7 @@ def convert_legacy_checkpoint(source: str, destination: str) -> str:
     metadata["predict"] = {
         "num_time_steps": int(params["nb_hist"]),
         "chunk_stride": int(params["stride"]),
+        "legacy_data_padding": int(params.get("data_padding", 0) or 0),
         "batch_size": None,
         "fill_gap_ms": None,
         "min_syllable_ms": None,
@@ -970,11 +970,6 @@ def convert_legacy_checkpoint(source: str, destination: str) -> str:
     return str(output_path)
 
 
-def _reject_npy_dir_for_command(data_dir: str, command: str) -> None:
-    if is_npy_dir(data_dir):
-        raise ValueError(f"Legacy npy_dir datasets are only supported for `das train`, not `das {command}`.")
-
-
 def _infer_samplerate_for_config(data_dir: str, config: Config) -> int:
     if config.target_samplerate_hz is not None:
         return int(round(config.target_samplerate_hz))
@@ -987,20 +982,17 @@ def _infer_samplerate_for_config(data_dir: str, config: Config) -> int:
 
 def _build_train_datamodule(
     config: Config,
-) -> tuple[AudioDirDataModule | NPYDirDataModule, float, bool]:
+) -> tuple[AudioDirDataModule | LegacyStoreDataModule, float, bool]:
     num_workers = int(config.num_workers)
     frontend_config = config.frontend_mapping(include_raw_num_channels=True)
     data_dir = resolve_training_data_dir(config.data_dir)
 
-    legacy_directory = None
     if is_legacy_store(data_dir):
-        legacy_directory, data_dir = materialize_legacy_store(data_dir)
-
-    if is_npy_dir(data_dir):
-        attrs = load_npy_dir_attrs(data_dir)
+        directory, attrs = materialize_legacy_store(data_dir)
         samplerate = float(attrs["samplerate_x_Hz"])
-        datamodule = NPYDirDataModule(
-            data_dir=data_dir,
+        datamodule = LegacyStoreDataModule(
+            directory=directory,
+            attrs=attrs,
             batch_size=int(config.batch_size),
             num_time_steps=int(config.num_time_steps),
             chunk_stride=config.chunk_stride,
@@ -1010,8 +1002,6 @@ def _build_train_datamodule(
             num_workers=num_workers,
             persistent_workers=num_workers > 0,
         )
-        if legacy_directory is not None:
-            datamodule._legacy_directory = legacy_directory
         return datamodule, samplerate, False
 
     samplerate = _infer_samplerate_for_config(data_dir, config)
@@ -1100,6 +1090,7 @@ def train(
     **overrides,
 ) -> str:
     config = _api_config(config, mode="train", overrides=overrides)
+    reject_legacy_npy_dir(config.data_dir)
     if config.encoder_type == "whisperseg":
         return _train_whisperseg(
             config,
@@ -1388,7 +1379,7 @@ def _add_prediction_file_progress(trainer, loader, *, verbose: bool) -> None:
 def evaluate(config: ConfigLike = None, *, verbose: bool = False, **overrides) -> dict[str, int]:
     config = _api_config(config, mode="predict", overrides=overrides)
     _seed_if_requested(config, verbose=verbose)
-    _reject_npy_dir_for_command(config.data_dir, "predict")
+    reject_legacy_npy_dir(config.data_dir)
     if verbose:
         print("Evaluating.")
 
@@ -1427,6 +1418,8 @@ def predict(
     **overrides,
 ) -> list[str] | pd.DataFrame | list[pd.DataFrame]:
     config = _api_config(config, mode="predict", overrides=overrides, validate=audio is None)
+    if audio is None:
+        reject_legacy_npy_dir(config.data_dir)
     if config.checkpoint in ASR_MODEL_OPTIONS or _is_whisperseg_predict_source(config.checkpoint):
         return _predict_whisperseg(
             config,
@@ -1444,8 +1437,6 @@ def predict(
         )
 
     _seed_if_requested(config, verbose=verbose)
-    _reject_npy_dir_for_command(config.data_dir, "predict")
-
     inference = _prepare_inference(config, verbose=verbose)
     stage = config.split if (config.evaluate and config.split is not None) else "predict"
     all_audio_files = getattr(inference.datamodule, "all_audio_files", None)
@@ -1713,7 +1704,7 @@ def _prediction_result_context(config: Config, runtime: PredictRuntime) -> Predi
 
 
 def _load_predict_model(source: str, *, config: Config) -> tuple[object, PredictRuntime]:
-    if is_legacy_model_source(source):
+    if is_legacy_model_source(source) or Path(source).suffix.lower() in {".keras", ".h5", ".hdf5", ".yaml"}:
         model, runtime = load_legacy_predictor(source)
         return model, PredictRuntime(
             sr=float(runtime["sr"]),
@@ -1768,6 +1759,7 @@ def _load_predict_model(source: str, *, config: Config) -> tuple[object, Predict
         syllable_postprocessor=(
             None if predict_metadata.get("syllable_postprocessor") is None else str(predict_metadata["syllable_postprocessor"])
         ),
+        legacy_data_padding=int(predict_metadata.get("legacy_data_padding", 0) or 0),
     )
 
 

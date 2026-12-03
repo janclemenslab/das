@@ -1,4 +1,4 @@
-"""Read prebuilt H5/Zarr DAS datasets through the existing npy_dir trainer."""
+"""Stage prebuilt H5/Zarr DAS datasets as temporary memory-mapped arrays."""
 
 from contextlib import nullcontext
 from pathlib import Path
@@ -25,7 +25,7 @@ def is_legacy_store(path: str | Path) -> bool:
         return "train" in store and "x" in store["train"] and "y" in store["train"]
 
 
-def materialize_legacy_store(path: str | Path) -> tuple[TemporaryDirectory, Path]:
+def materialize_legacy_store(path: str | Path) -> tuple[TemporaryDirectory, dict[str, object]]:
     source = Path(path)
     directory = TemporaryDirectory(prefix="das-legacy-dataset-")
     destination = Path(directory.name)
@@ -37,7 +37,6 @@ def materialize_legacy_store(path: str | Path) -> tuple[TemporaryDirectory, Path
         for name in ("class_names", "class_types"):
             if name in attrs:
                 attrs[name] = [item.decode() if isinstance(item, bytes) else str(item) for item in attrs[name]]
-        np.save(destination / "attrs.npy", attrs, allow_pickle=True)
         for split in ("train", "val", "test"):
             if split not in store:
                 continue
@@ -53,4 +52,4 @@ def materialize_legacy_store(path: str | Path) -> tuple[TemporaryDirectory, Path
                 for start in range(0, source_array.shape[0], 100_000):
                     output[start : start + 100_000] = source_array[start : start + 100_000]
                 del output
-    return directory, destination
+    return directory, attrs

@@ -696,7 +696,7 @@ class PredictCheckpointField(QWidget):
             label="DAS checkpoint or legacy DAS model",
             selection_mode="file",
             placeholder="/path/to/model.ckpt or legacy DAS model",
-            dialog_filter="Model files (*.ckpt *.h5 *.yaml);;All files (*)",
+            dialog_filter="Model files (*.ckpt *.h5 *.hdf5 *.keras *.yaml);;All files (*)",
             config_field="checkpoint",
         )
         self.local_field.label.hide()

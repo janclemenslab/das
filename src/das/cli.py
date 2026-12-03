@@ -353,7 +353,7 @@ def cli_main(argv: list[str] | None = None):
     if config.mode == "convert-legacy":
         output = convert_legacy_checkpoint(config.checkpoint, config.converted_checkpoint)
         print(output)
-        return output
+        return 0 if called_from_console else output
     raise ValueError(f"Unsupported config mode '{config.mode}'.")
 
 

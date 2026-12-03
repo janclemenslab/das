@@ -1,0 +1,52 @@
+name: Legacy inference for releases
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  legacy:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, python: "3.12"}
+          - {os: ubuntu-24.04, python: "3.13"}
+          - {os: ubuntu-24.04, python: "3.14"}
+          - {os: windows-2022, python: "3.14"}
+          - {os: macos-15, python: "3.14"}
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      DAS_LEGACY_RELEASE_TESTS: "1"
+      KERAS_BACKEND: torch
+      NUMBA_CACHE_DIR: ${{ runner.temp }}/numba
+      OMP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          activate-environment: das-legacy
+          python-version: ${{ matrix.python }}
+          channels: conda-forge
+          auto-activate-base: false
+      - name: Install legacy dependencies and build DAS
+        run: |
+          conda install -y uv
+          if [[ "$RUNNER_OS" != "macOS" ]]; then
+            uv pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+          fi
+          uv build --wheel --out-dir "$RUNNER_TEMP/das-wheel"
+          wheel=$(find "$RUNNER_TEMP/das-wheel" -name '*.whl' -print -quit)
+          uv pip install "$wheel[legacy]" pytest
+          uv pip check
+      - name: Test release checkpoints
+        run: python -m pytest -o pythonpath= -q -m legacy_release tests/regression/test_legacy_release.py

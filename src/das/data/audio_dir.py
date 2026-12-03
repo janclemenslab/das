@@ -522,6 +522,12 @@ def _is_zarr_store_path(path: Path) -> bool:
     return path.suffix.lower() == ".zarr" and path.is_dir()
 
 
+def reject_legacy_npy_dir(path: str | Path) -> None:
+    root = Path(path).expanduser()
+    if all((root / name).is_file() for name in ("attrs.npy", "train/x.npy", "train/y.npy")):
+        raise ValueError(f"DAS no longer supports legacy .npy dataset folders such as '{root}'. Use annotated audio files.")
+
+
 def iter_audio_candidate_paths(root: str | Path) -> list[Path]:
     root = Path(root).expanduser()
     if root.is_file() or _is_zarr_store_path(root):

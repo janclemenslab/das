@@ -319,8 +319,8 @@ def test_audio_dir_allows_mixed_channel_counts_with_batch_size_one(tmp_path: Pat
 def test_audio_dir_accepts_zarr_audio_with_sidecar_samplerate_and_dataset(tmp_path: Path):
     store_path = tmp_path / "recording.zarr"
     data = np.stack([np.arange(1024), np.arange(1024) + 500], axis=1).astype(np.float32)
-    root = zarr.open_group(store_path, mode="w")
-    root.create_dataset("nested/audio", data=data, shape=data.shape, dtype=data.dtype)
+    root = zarr.open_group(store_path, mode="w", zarr_format=2)
+    root.create_array("nested/audio", data=data)
     (tmp_path / "recording.zarr.audio.json").write_text(
         '{"samplerate_hz": 32000, "audio_dataset": "nested/audio"}',
         encoding="utf-8",

@@ -290,7 +290,7 @@ def test_gui_uses_cli_help_for_tooltips(qtbot):
 
     assert window.train_widget.data_form.gui.batch_size.native.toolTip() == "Number of chunks per batch."
     assert window.train_widget.paths_form.data_dir_field.line_edit.toolTip().startswith(
-        "Directory with audio files or npy_dir data."
+        "Audio file or directory with audio files."
     )
     assert window.train_widget.paths_form.checkpoint_prefix_field.toolTip() == (
         "Optional prefix for checkpoint filenames written during training."

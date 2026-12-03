@@ -4,7 +4,7 @@ name = "das"
 authors = [{ name = "Jan Clemens", email = "clemensjan@googlemail.com" }]
 classifiers = ["License :: OSI Approved :: Apache Software License"]
 dynamic = ["version", "description"]
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 readme = "README.md"
 dependencies = [
     'scipy',
@@ -20,7 +20,7 @@ dependencies = [
     'rich',
     'transformers==4.57.1',
     'peft==0.18.0',
-    'zarr<3',
+    'zarr>=3.1,<4',
     'lightning',
 
     # macOS: standard PyTorch
@@ -34,7 +34,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-xdist", "pytest-qt", "flit>=3.2,<4"]
-gui = ["magicgui", "xarray-behave>=0.38.0a2", "PySide6>=6.10", "qtpy"]
+gui = ["magicgui", "xarray-behave>=0.38.0a6", "PySide6>=6.10", "qtpy"]
+legacy = ["keras~=3.15.1"]
 doc = [
        "sphinx", "furo", "ghp-import",
        "myst-nb", "sphinx-panels",
@@ -61,6 +62,7 @@ pythonpath = ["src"]
 markers = [
     "integration: end-to-end smoke tests",
     "regression: real-data or checkpoint-backed regression tests",
+    "legacy_release: compatibility tests run for releases or on demand",
     "slow: expensive tests excluded from the default quick suite",
 ]
 

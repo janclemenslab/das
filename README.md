@@ -1,5 +1,5 @@
 # DAS
-DAS 1.0a5 segments and annotates audio with Conformer, TCN, TweetyNet, and WhisperSeg models.
+DAS 1.0a6 segments and annotates audio with Conformer, TCN, TweetyNet, and WhisperSeg models.
 
 For AI agents using DAS, see the [DAS 1.0 agent guide](DAS_AGENT_GUIDE.md).
 
@@ -7,10 +7,12 @@ For AI agents using DAS, see the [DAS 1.0 agent guide](DAS_AGENT_GUIDE.md).
 ## Installation
 
 ```shell
-conda create -y -n das python=3.12 uv
+conda create -y -n das -c conda-forge python=3.14 uv
 conda activate das
-uv pip install "das[gui]==1.0a5"
+uv pip install "das[gui]==1.0a6"
 ```
+
+Python 3.14 is the default. DAS also supports Python 3.12 and 3.13. With uv installed, you can also launch directly with `uvx --python 3.14 --from "das[gui]==1.0a6" das`.
 
 For development from a source checkout, install the test and docs extras too:
 
@@ -56,7 +58,7 @@ annotations = das.predict(
 Prediction writes each annotation CSV next to its audio file by default. Set `output_dir="/path/to/predictions"` to collect them in one directory. Set `output_dir=""`, or pass raw `audio`, to return annotation DataFrames instead of writing prediction CSV files. Training still writes to `./` by default.
 Prediction handles existing output CSV files with `existing_annotations="skip"`, `"overwrite"` (default), or `"merge"`. The CLI equivalent is `--existing-annotations`.
 
-Training reads annotated WAV folders directly; no dataset generation step is needed. It also accepts existing DAS `.npy`, H5, and Zarr training datasets. Other audio formats supported by the current DAS release remain available through the existing dataset-generation path.
+Training reads annotated audio directly and also accepts existing DAS H5 and Zarr training datasets.
 
 Minimal CLI:
 
@@ -100,7 +102,7 @@ das train \
   --output-dir /path/to/run
 ```
 
-Legacy DAS models saved as `*_model.h5` plus `*_params.yaml` can be used with the same `predict` command by pointing `--checkpoint` at the shared trunk path:
+For compatibility with legacy model architectures and `.keras` exports, install `das[gui,legacy]`. The extra uses Keras with the existing PyTorch runtime. Pass the `.h5` or `.keras` file or the shared trunk path to `--checkpoint` and keep the parameters YAML next to the model:
 
 ```shell
 das predict \
@@ -109,7 +111,7 @@ das predict \
   --output-dir /path/to/predictions
 ```
 
-They can also be converted once to a native Torch checkpoint that loads through `DASModel.load_from_checkpoint()`:
+Legacy H5 TCN models supported by the native loader can also be converted once to a Torch checkpoint that loads through `DASModel.load_from_checkpoint()`:
 
 ```shell
 das convert-legacy \

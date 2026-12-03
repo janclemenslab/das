@@ -125,9 +125,6 @@ def main() -> int:
         print("PyInstaller is not installed. Install it with: uv pip install pyinstaller", file=sys.stderr)
         return 1
 
-    if sys.version_info >= (3, 14):
-        print("Warning: build releases from Python 3.12 unless Python 3.14 support is intentional.", file=sys.stderr)
-
     run(pyinstaller_args)
     return 0
 

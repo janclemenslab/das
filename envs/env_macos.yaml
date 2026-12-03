@@ -2,8 +2,8 @@ name: das-alpha
 channels:
   - conda-forge
 dependencies:
-  - python=3.12
-  - pytorch=2.5
+  - python=3.14
+  - pytorch
   - torchvision
   - torchaudio
   - torchinfo
@@ -13,7 +13,7 @@ dependencies:
   - flammkuchen
   - librosa
   - rich
-  - lightning=2.5
+  - lightning
   - ffmpeg=6
   - ipykernel
   - pandas
@@ -23,7 +23,6 @@ dependencies:
   - pydantic
   - pip
   - pip:
-    - lightning[pytorch-extra]==2.5
     - torch-audiomentations
     - nnAudio
     - pytorch-tcn
