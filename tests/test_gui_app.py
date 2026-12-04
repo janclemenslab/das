@@ -45,8 +45,15 @@ def _magicgui_label_text(widget) -> str:
     return labels[0].text() if labels else ""
 
 
-def test_window_builds_and_switches_primary_button(qtbot):
-    window = gui.DASConformerWindow()
+@pytest.mark.parametrize(
+    ("mode", "title", "button_text", "widget_class"),
+    [
+        ("train", "DAS Train", "Start Training", gui.TrainCommandWidget),
+        ("predict", "DAS Predict", "Start Prediction", gui.PredictCommandWidget),
+    ],
+)
+def test_window_has_one_command_and_primary_button(qtbot, mode, title, button_text, widget_class):
+    window = gui.DASConformerWindow(initial_tab=mode)
     qtbot.addWidget(window)
     window.show()
 
@@ -58,14 +65,26 @@ def test_window_builds_and_switches_primary_button(qtbot):
     assert window.log_output.font().family() == QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
     assert window.stop_early_button.text() == "Stop early"
     assert window.cancel_button.text() == "Cancel"
-    assert window.run_button.text() == "Start Training"
+    assert window.windowTitle() == title
+    assert window.run_button.text() == button_text
+    assert isinstance(window.active_widget(), widget_class)
+    assert window.centralWidget().layout().itemAt(0).widget() is window.active_widget()
     assert cancel_pos.x() > save_pos.x()
     assert stop_early_pos.x() > cancel_pos.x()
     assert run_pos.x() > stop_early_pos.x()
 
-    window.command_tabs.setCurrentWidget(window.predict_widget)
 
-    assert window.run_button.text() == "Start Prediction"
+@pytest.mark.parametrize("mode", ["train", "predict"])
+def test_command_window_paints_dark_form_and_log(qtbot, mode):
+    window = gui.DASConformerWindow(initial_tab=mode)
+    qtbot.addWidget(window)
+    window.show()
+
+    log = window.log_output.viewport().grab().toImage()
+    assert log.pixelColor(log.width() // 2, log.height() // 2).lightness() < 80
+    for form in window.active_widget().findChildren(QScrollArea):
+        image = form.widget().grab().toImage()
+        assert image.pixelColor(1, 1).lightness() < 80
 
 
 def test_log_redraws_training_progress_in_place(qtbot):
@@ -329,21 +348,18 @@ def test_train_data_source_offers_hf_presets_and_custom_id(qtbot, tmp_path: Path
     assert widget.build_config().data_dir == str(tmp_path)
 
 
-def test_initial_tab_and_predict_source_defaults(qtbot):
-    train_window = gui.DASConformerWindow(initial_tab="train")
-    qtbot.addWidget(train_window)
-    assert train_window.active_command_name() == "train"
-    assert train_window.predict_widget.source_combo.currentText() == "File or folder"
-
+@pytest.mark.parametrize("current_audio_available", [False, True])
+def test_predict_window_source_defaults(qtbot, current_audio_available):
+    audio_provider = (lambda start, stop: (np.zeros(10), 1_000, start)) if current_audio_available else None
     predict_window = gui.DASConformerWindow(
         initial_tab="predict",
-        current_audio_provider=lambda start, stop: (np.zeros(10), 1_000, start),
+        current_audio_provider=audio_provider,
     )
     qtbot.addWidget(predict_window)
 
     assert predict_window.active_command_name() == "predict"
-    assert predict_window.predict_widget.source_combo.currentText() == "Current audio"
-    assert predict_window.predict_widget.uses_current_audio()
+    assert predict_window.predict_widget.source_combo.currentText() == ("Current audio" if current_audio_available else "File or folder")
+    assert predict_window.predict_widget.uses_current_audio() == current_audio_available
 
 
 @pytest.mark.parametrize("current_audio_available", [False, True])
@@ -380,17 +396,19 @@ def test_predict_source_shows_matching_controls(qtbot, current_audio_available):
         assert widget.build_config().data_dir == "/tmp/clip.wav"
 
 
-def test_tab_layout_uses_expected_section_names(qtbot):
+def test_window_layouts_use_expected_section_names(qtbot):
     window = gui.DASConformerWindow()
+    prediction = gui.DASConformerWindow(initial_tab="predict")
     qtbot.addWidget(window)
+    qtbot.addWidget(prediction)
     window.show()
+    prediction.show()
 
     train_tabs = [window.train_widget.tabs.tabText(index) for index in range(window.train_widget.tabs.count())]
     train_setup = window.train_widget.tabs.widget(0)
     train_model = window.train_widget.tabs.widget(1)
-    predict_content = window.predict_widget.layout().itemAt(0).widget()
+    predict_content = prediction.predict_widget.layout().itemAt(0).widget()
 
-    assert [window.command_tabs.tabText(index) for index in range(window.command_tabs.count())] == ["Train", "Predict"]
     assert train_tabs == ["Setup", "Model"]
     assert isinstance(train_setup, QScrollArea)
     assert _column_group_titles(train_setup.widget()) == [
@@ -402,13 +420,14 @@ def test_tab_layout_uses_expected_section_names(qtbot):
     assert train_model.widget().isAncestorOf(window.train_widget.model_class)
     assert not train_setup.widget().isAncestorOf(window.train_widget.model_class)
     assert isinstance(predict_content, QScrollArea)
-    assert predict_content.widget() is window.predict_widget.content_panel
-    assert _column_group_titles(window.predict_widget.content_panel) == [
+    assert predict_content.widget() is prediction.predict_widget.content_panel
+    assert _column_group_titles(prediction.predict_widget.content_panel) == [
         ["Source", "Paths", "Execution"],
         ["Data", "Model"],
         ["Output", "Evaluation"],
     ]
-    assert not window.predict_widget.findChildren(QTabWidget)
+    assert prediction.predict_widget.paths_form.data_dir_field.label.text() == "Audio file or folder"
+    assert not prediction.findChildren(QTabWidget)
     assert _magicgui_field_is_hidden(window.train_widget.trainer_form.gui.seed)
     assert _magicgui_field_is_hidden(window.train_widget.trainer_form.gui.num_devices)
 
@@ -442,7 +461,6 @@ def test_train_predict_after_training_controls(qtbot):
 
     assert not prediction.file_or_folder_field.isHidden()
     assert prediction.file_or_folder_field.label.isHidden()
-    assert window.predict_widget.paths_form.data_dir_field.label.text() == "Audio file or folder"
 
 
 def test_file_or_folder_path_field_browses_file_or_directory(qtbot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -585,13 +603,15 @@ def test_train_and_predict_dialogs_expose_detection_thresholds(qtbot):
     assert (config.segment_threshold_low, config.segment_threshold_high) == (0.2, 0.8)
     assert (config.event_threshold, config.event_dist_min_ms, config.event_dist_max_ms) == (0.7, 3.0, 40.0)
 
-    window.predict_widget.postprocessing_form.segment_threshold_low = 0.1
-    window.predict_widget.postprocessing_form.segment_threshold_high = 0.9
-    window.predict_widget.postprocessing_form.syllable_postprocessor = "binary_mask"
-    window.predict_widget.evaluation_form.evaluate = True
-    window.predict_widget.evaluation_form.split = "test"
-    window.predict_widget.evaluation_form.syllable_tolerance_ms = 15.0
-    predict_config = window.predict_widget.build_config()
+    prediction = gui.DASConformerWindow(initial_tab="predict")
+    qtbot.addWidget(prediction)
+    prediction.predict_widget.postprocessing_form.segment_threshold_low = 0.1
+    prediction.predict_widget.postprocessing_form.segment_threshold_high = 0.9
+    prediction.predict_widget.postprocessing_form.syllable_postprocessor = "binary_mask"
+    prediction.predict_widget.evaluation_form.evaluate = True
+    prediction.predict_widget.evaluation_form.split = "test"
+    prediction.predict_widget.evaluation_form.syllable_tolerance_ms = 15.0
+    predict_config = prediction.predict_widget.build_config()
     assert (predict_config.segment_threshold_low, predict_config.segment_threshold_high) == (0.1, 0.9)
     assert predict_config.syllable_postprocessor == "binary_mask"
     assert (predict_config.evaluate, predict_config.split, predict_config.syllable_tolerance_ms) == (True, "test", 15.0)
@@ -703,7 +723,7 @@ def test_whisperseg_training_offers_published_models_and_local_checkpoint(qtbot)
 
 
 def test_predict_checkpoint_selector_accepts_published_and_local_models(qtbot):
-    window = gui.DASConformerWindow()
+    window = gui.DASConformerWindow(initial_tab="predict")
     qtbot.addWidget(window)
     selector = window.predict_widget.paths_form.checkpoint_field
 
@@ -1040,7 +1060,9 @@ def test_save_and_load_use_flat_yaml(qtbot, tmp_path: Path, monkeypatch: pytest.
     assert train_payload["frontend_type"] == "mel"
 
     predict_path = tmp_path / "predict.yaml"
-    window.command_tabs.setCurrentWidget(window.predict_widget)
+    window = gui.DASConformerWindow(initial_tab="predict")
+    qtbot.addWidget(window)
+    window.show()
     window.predict_widget.paths_form.data_dir = "/tmp/audio"
     window.predict_widget.paths_form.checkpoint = "/tmp/model.ckpt"
     window.predict_widget.paths_form.output_dir = "/tmp/predictions"
@@ -1083,7 +1105,27 @@ def test_save_and_load_use_flat_yaml(qtbot, tmp_path: Path, monkeypatch: pytest.
     assert loaded_predict_config.existing_annotations == "skip"
 
 
-def test_startup_config_loads_predict_tab(qtbot):
+def test_loading_predict_config_from_train_opens_separate_window(qtbot, tmp_path):
+    train_window = gui.DASConformerWindow()
+    qtbot.addWidget(train_window)
+    train_window.train_widget.paths_form.data_dir = "/train/audio"
+    train_window.show()
+    config = tmp_path / "predict.yaml"
+    config.write_text("mode: predict\ncheckpoint: model.ckpt\nbatch_size: 3\n", encoding="utf-8")
+
+    train_window.load_config_path(str(config))
+
+    predict_window = train_window.findChild(gui.DASConformerWindow)
+    assert predict_window.isVisible()
+    assert predict_window.active_command_name() == "predict"
+    assert predict_window.predict_widget.build_config().batch_size == 3
+    assert train_window.isVisible()
+    assert train_window.active_command_name() == "train"
+    assert train_window.train_widget.paths_form.data_dir == "/train/audio"
+    predict_window.close()
+
+
+def test_startup_config_opens_predict_window(qtbot):
     window = gui.DASConformerWindow(
         startup_config=Config(
             mode="predict",
@@ -1346,7 +1388,7 @@ def test_train_worker_skips_prediction_after_cancelled_or_failed_training(qtbot,
     assert predict_calls == []
 
 
-def test_preset_dropdown_applies_active_tab_presets_and_preserves_paths(qtbot):
+def test_preset_dropdown_applies_current_window_presets_and_preserves_paths(qtbot):
     window = gui.DASConformerWindow()
     qtbot.addWidget(window)
     window.show()
@@ -1379,7 +1421,12 @@ def test_preset_dropdown_applies_active_tab_presets_and_preserves_paths(qtbot):
     assert window.train_widget.model_section.tweetynet_encoder_form.num_layers == 1
     assert window.train_widget.model_section.tweetynet_encoder_form.kernel_size == 5
 
-    window.command_tabs.setCurrentWidget(window.predict_widget)
+    train_log = window.log_output.toPlainText()
+    assert "Applied Fly pulse train config." in train_log
+    assert "Applied TweetyNet train config." in train_log
+
+    window = gui.DASConformerWindow(initial_tab="predict")
+    qtbot.addWidget(window)
     window.predict_widget.paths_form.data_dir = "/tmp/predict-audio"
     window.predict_widget.paths_form.checkpoint = "/tmp/model.ckpt"
     window.predict_widget.paths_form.output_dir = "/tmp/predict-run"
@@ -1394,10 +1441,7 @@ def test_preset_dropdown_applies_active_tab_presets_and_preserves_paths(qtbot):
     assert window.predict_widget.postprocessing_form.min_syllable_ms == 20.0
     assert window.predict_widget.build_config().syllable_tolerance_ms == 20.0
 
-    log_text = window.log_output.toPlainText()
-    assert "Applied Fly pulse train config." in log_text
-    assert "Applied TweetyNet train config." in log_text
-    assert "Applied Zebra Finch predict config." in log_text
+    assert "Applied Zebra Finch predict config." in window.log_output.toPlainText()
 
 
 def test_whisperseg_lora_and_full_recipes_survive_gui_switches(qtbot):

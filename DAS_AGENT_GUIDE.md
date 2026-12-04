@@ -38,11 +38,11 @@ das train --config zebra-finch --print-config
 das train --config zebra-finch --data-dir /path/to/annotated-audio --output-dir /path/to/run --save-config /path/to/run-config.yaml
 ```
 
-Training returns/writes a checkpoint under the run directory's `checkpoints/`. Use the actual `.ckpt` path from that run:
+Training reports the path to the saved prediction checkpoint. Substitute that path for `MODEL.ckpt` below.
 
 ```sh
-das predict --data-dir /path/to/new-audio --checkpoint /path/to/run/checkpoints/ACTUAL.ckpt --output-dir /path/to/predictions --existing-annotations skip
-das predict --data-dir /path/to/held-out-annotated-audio --checkpoint /path/to/run/checkpoints/ACTUAL.ckpt --output-dir /path/to/evaluation-predictions --evaluate
+das predict --data-dir /path/to/new-audio --checkpoint MODEL.ckpt --output-dir /path/to/predictions --existing-annotations skip
+das predict --data-dir /path/to/held-out-annotated-audio --checkpoint MODEL.ckpt --output-dir /path/to/evaluation-predictions --evaluate
 ```
 
 `--evaluate` compares predictions to available annotations. By default, prediction writes `_annotations.csv` beside each audio file and overwrites an existing output. Use `--output-dir` and `--existing-annotations skip` or `merge` when appropriate. For scripts, `das.train(data_dir=..., output_dir=...)` returns the checkpoint path; `das.predict(data_dir=..., checkpoint=..., output_dir=...)` returns written paths. With raw `audio=waveform`, also pass `samplerate=...`; prediction returns a DataFrame.
@@ -61,9 +61,9 @@ For a **new** WhisperSeg run, set frequency and time controls on training, then 
 
 ```sh
 das train --encoder whisperseg --initial-model /path/to/initial-whisperseg.ckpt --data-dir /path/to/annotated-audio --output-dir /path/to/whisperseg-run
-das predict --checkpoint /path/to/whisperseg-run/checkpoints/ACTUAL.ckpt --data-dir /path/to/new-audio --output-dir /path/to/predictions
+das predict --checkpoint MODEL.ckpt --data-dir /path/to/new-audio --output-dir /path/to/predictions
 ```
 
-`--initial-model` must point to an existing local DAS WhisperSeg `.ckpt`; use a DAS WhisperSeg `.ckpt` for `--checkpoint` too. Raw Hugging Face model IDs and WhisperSeg `.pt` bundles are unsupported.
+Both `--initial-model` and `--checkpoint` accept a local DAS WhisperSeg `.ckpt` or a named multispecies model such as `whisperseg-aer:small-ms`. DAS downloads named models on first use.
 
 For the precise flags and dataset rules, see [the README](README.md), [the 1.0 quickstart](docs/alpha/quickstart.md), and [WhisperSeg's parameter explanation](https://github.com/nianlonggu/WhisperSeg/blob/master/docs/DatasetProcessing.md).

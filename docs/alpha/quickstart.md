@@ -1,40 +1,81 @@
-# Install and train
+# Install DAS, train a model, and predict
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run this once to install DAS 1.0 and its annotation GUI from PyPI:
+DAS 1.0 includes the xarray-behave 1.0 annotation GUI. With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, open the annotation GUI on macOS, Linux, or Windows with this command. uv sets up the environment on first use.
 
 ```shell
-uv tool install --python 3.14 das
+uvx "das>=1"
 ```
 
-Run `das` to open the GUI or `das version` to check the installed version. If uv reports that its tool directory is missing from your PATH, run `uv tool update-shell` and open a new terminal.
+DAS 1.0 requires Python 3.12 or newer. The version requirement lets uv select a compatible Python without falling back to an older DAS release.
 
-## Optional conda environment
+To open a recording directly, run `uvx "das>=1" recording.wav`. To check the version, run `uvx "das>=1" version`. See the [GUI guide](gui.md) for annotation and model training from the menus.
 
-To use the Python API or keep DAS in a named environment, use the same commands on Apple Silicon macOS, x86-64 Linux, and x86-64 Windows.
+## Install the `das` command
+
+The examples below use `das`. To make that command available in your terminal, run the following once. You can also use `uvx "das>=1"` wherever an example starts with `das`.
+
+```shell
+uv tool install "das>=1"
+```
+
+If uv reports that its tool directory is missing from your PATH, run `uv tool update-shell` and open a new terminal.
+
+For the Python API, install DAS in your working environment. To create a named conda environment on Apple Silicon macOS, x86-64 Linux, or x86-64 Windows, run these commands.
 
 ```shell
 conda create -n das -c conda-forge python=3.14 uv
 conda activate das
-uv pip install das
-das
+uv pip install "das>=1"
+das version
 ```
 
-DAS pulls in PySide6 and PyAV through uv. A minimal Linux desktop may also need [Qt's system display libraries](https://doc.qt.io/qt-6/linux-requirements.html).
+A minimal Linux desktop may also need [Qt's system display libraries](https://doc.qt.io/qt-6/linux-requirements.html).
 
-## Train and predict
+## Prepare annotated recordings
 
-For annotated WAV recordings, put each audio file and its annotation CSV in one folder. The default annotation name is `<audio-stem>_annotations.csv`. A CSV has `name`, `start_seconds`, and `stop_seconds` columns. Train directly from that folder:
+Place each recording beside its annotation CSV. For example, pair `song01.wav` with `song01_annotations.csv` in a folder named `annotated`. Each row gives the label and its start and stop times in seconds. A point event has equal start and stop times.
+
+```text
+name,start_seconds,stop_seconds
+pulse,0.120,0.120
+sine,0.340,0.485
+```
+
+If you annotated only part of a recording, add `annotation_start` and `annotation_end` point events around each reviewed interval. Without these markers, DAS treats the entire recording as reviewed, including the silences between labels.
+
+## Train a model
+
+This example trains a TCN on annotated fly song and writes the model and logs to `run`.
 
 ```shell
-das train --data-dir /path/to/wavs --output-dir /path/to/run --config fly
+das train --data-dir annotated --output-dir run --config fly
 ```
 
-Available built-in YAML presets are `fly`, `fly-pulse`, `zebra-finch`, and `tweetynet`. A YAML file can override any CLI config field. Inspect a starting configuration with `das train --print-config`.
+By default, DAS assigns whole recordings to separate training, validation, and test sets. The terminal shows how much labeled data reached each split. To train on a package exported with **DAS → Export training package...**, pass the HDF5 file in place of `annotated`. The package carries its own splits.
 
-Predict and optionally compare the result with annotation CSV files:
+| Training preset | Use |
+| --- | --- |
+| `fly` | Raw-waveform TCN for fly song |
+| `fly-pulse` | Pulse detection with a waveform convolutional frontend, restricted to the `pulse` label |
+| `zebra-finch` | Spectrogram-based TCN for zebra finch syllables |
+| `tweetynet` | Spectrogram-based TweetyNet for birdsong |
+
+Use `das train --config fly --print-config` to inspect the effective settings. You can pass your own YAML with `--config` and override individual settings on the command line. For fine-tuning a pretrained model, see [WhisperSeg training and prediction](whisperseg.md).
+
+## Predict and evaluate
+
+Training prints `Training ended: checkpoint=...` with the path to the saved `.ckpt` file. In the example below, replace `MODEL.ckpt` with that path and `recordings` with a folder of new audio, or with a single audio file.
 
 ```shell
-das predict --data-dir /path/to/wavs --checkpoint /path/to/run/checkpoints/model.ckpt --evaluate
+das predict --data-dir recordings --checkpoint MODEL.ckpt --output-dir predictions
 ```
 
-Set `--segment-threshold-low` and `--segment-threshold-high` to control hysteresis for segments. Use `--event-threshold` for events. `--fill-gap-ms`, `--min-syllable-ms`, `--event-dist-min-ms`, `--event-dist-max-ms`, and `--syllable-postprocessor` provide manual postprocessing. These settings are also in the GUI dialogs.
+DAS writes one CSV per recording, for example `predictions/song01_annotations.csv`. Without `--output-dir`, DAS writes beside each recording and overwrites matching CSVs by default. To keep existing output files, pass `--existing-annotations skip`.
+
+To measure accuracy, use a folder of held-out recordings with manual annotation CSVs. Write predictions to a separate directory so the reference labels remain available. The terminal reports frame-level and syllable-level scores and confusion matrices.
+
+```shell
+das predict --data-dir held-out --checkpoint MODEL.ckpt --output-dir predictions --evaluate
+```
+
+For TCN, Conformer, and TweetyNet models with one segment label plus background, `--segment-threshold-low` sets the minimum probability across a segment. At least one frame must also exceed `--segment-threshold-high`. With multiple segment labels, DAS takes the most probable class at each frame. `--event-threshold` sets the peak detection threshold for point events. Run `das predict --help` for duration, gap, and event-spacing controls.

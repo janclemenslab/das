@@ -79,9 +79,9 @@ jobs:
           conda install -y -n das-release uv
 
           if [[ "$RUNNER_OS" == "Linux" || "$RUNNER_OS" == "Windows" ]]; then
-            conda run -n das-release uv pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio torchvision
+            conda run -n das-release uv pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
           else
-            conda run -n das-release uv pip install torch torchaudio torchvision
+            conda run -n das-release uv pip install torch torchaudio
           fi
 
           gui_args=()

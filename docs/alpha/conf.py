@@ -4,3 +4,6 @@ extensions = ["myst_parser"]
 html_theme = "furo"
 html_title = "DAS 1.0"
 exclude_patterns = ["_build"]
+html_static_path = ["_static"]
+html_css_files = ["media.css"]
+myst_heading_anchors = 3

@@ -26,7 +26,6 @@ COPY_METADATA_PACKAGES = [
     "scikit-learn",
     "torch",
     "torchaudio",
-    "torchvision",
     "transformers",
     "xarray-behave",
 ]
@@ -49,8 +48,6 @@ HIDDEN_IMPORTS = [
     "nnAudio.features.stft",
     "pockets.iterators",
     "soundfile",
-    "torchvision._C_stable",
-    "torchvision.image_stable",
     "transformers.models.whisper",
 ]
 
@@ -58,6 +55,7 @@ EXCLUDED_MODULES = [
     "PyQt5",
     "PyQt6",
     "PySide2",
+    "torchvision",
 ]
 
 

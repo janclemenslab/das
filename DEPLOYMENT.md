@@ -102,3 +102,13 @@ Release builds exercise CLI training and prediction, then check GUI startup both
 - PyTorch, Qt, and Transformers make the artifact large.
 - PyInstaller builds are not cross-compiled; build once per target platform.
 - GPU support depends on the wheels installed in the release environment. The README install command currently resolves standard macOS wheels on macOS and CUDA wheels on Linux/Windows.
+
+## Documentation
+
+Build the user manual from the repository root with the documentation dependencies installed. Open `docs/_build/html/index.html` to preview the pages, downloads, and videos together.
+
+```shell
+python -m sphinx -n -W -b html docs/alpha docs/_build/html
+```
+
+The **Documentation** workflow checks changes to the manual. The GitHub Pages environment accepts deployments from `master` and tags matching `v*`. To publish the site independently of a package release, run that workflow from `master` after the finished manual has reached the branch. The deployment target is [the DAS documentation site](https://janclemenslab.org/das/).

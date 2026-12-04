@@ -1,0 +1,52 @@
+name: Documentation
+
+on:
+  push:
+    branches: [alpha, master]
+    paths:
+      - 'docs/alpha/**'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'docs/alpha/**'
+      - '.github/workflows/docs.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install documentation dependencies
+        run: python -m pip install sphinx furo myst-parser
+      - name: Build documentation
+        run: python -m sphinx -n -W -b html docs/alpha docs/_build/html
+      - uses: actions/configure-pages@v5
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+        with:
+          path: docs/_build/html
+
+  deploy:
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

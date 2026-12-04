@@ -1,6 +1,7 @@
 """Exercise button/worker/result wiring with a real Qt event loop."""
 
 import os
+import sys
 import threading
 
 import numpy as np
@@ -17,25 +18,31 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def window(qtbot, monkeypatch, tmp_path):
-    widget = gui.DASConformerWindow(
-        current_audio_provider=lambda start, stop: (np.arange(64, dtype=np.float32), 1_000, start),
-        current_duration_provider=lambda: 3.0,
-    )
-    qtbot.addWidget(widget)
-    errors = []
-    monkeypatch.setattr(widget, "_show_error", lambda title, message: errors.append((title, message)))
-    widget.train_widget.paths_form.data_dir = str(tmp_path)
-    widget.train_widget.paths_form.output_dir = str(tmp_path / "run")
-    widget.predict_widget.paths_form.checkpoint = str(tmp_path / "model.ckpt")
-    widget.show()
-    return widget, errors
+def make_window(qtbot, monkeypatch, tmp_path):
+    def create(command):
+        widget = gui.DASConformerWindow(
+            initial_tab=command,
+            current_audio_provider=lambda start, stop: (np.arange(64, dtype=np.float32), 1_000, start),
+            current_duration_provider=lambda: 3.0,
+        )
+        qtbot.addWidget(widget)
+        errors = []
+        monkeypatch.setattr(widget, "_show_error", lambda title, message: errors.append((title, message)))
+        if command == "train":
+            widget.train_widget.paths_form.data_dir = str(tmp_path)
+            widget.train_widget.paths_form.output_dir = str(tmp_path / "run")
+        else:
+            widget.predict_widget.paths_form.checkpoint = str(tmp_path / "model.ckpt")
+        widget.show()
+        return widget, errors
+
+    return create
 
 
 @pytest.mark.parametrize("command", ["train", "predict"])
 @pytest.mark.parametrize("outcome", ["success", "failure", "stop", "cancel", "callback_failure"])
-def test_run_button_worker_lifecycle(window, qtbot, monkeypatch, command, outcome):
-    widget, errors = window
+def test_run_button_worker_lifecycle(make_window, qtbot, monkeypatch, command, outcome):
+    widget, errors = make_window(command)
     predictions = pd.DataFrame([{"name": "song", "start_seconds": 0.01, "stop_seconds": 0.02}])
     callbacks = []
     calls = []
@@ -67,7 +74,6 @@ def test_run_button_worker_lifecycle(window, qtbot, monkeypatch, command, outcom
 
     monkeypatch.setattr(gui.JobWorker, "_run_train_in_process", run_process)
     widget.on_predictions = on_predictions
-    widget.select_tab(command)
     if command == "train":
         prediction = widget.train_widget.prediction_form
         prediction.predict_after_train_combo.setCurrentText("Current file")
@@ -77,7 +83,7 @@ def test_run_button_worker_lifecycle(window, qtbot, monkeypatch, command, outcom
     audio_range.start_seconds_field.setText("2.0")
     audio_range.stop_seconds_field.setText("3.0")
 
-    controls = [widget.command_tabs, widget.preset_dropdown, widget.load_button, widget.save_button, widget.run_button]
+    controls = [widget.active_widget(), widget.preset_dropdown, widget.load_button, widget.save_button, widget.run_button]
     try:
         qtbot.mouseClick(widget.run_button, Qt.MouseButton.LeftButton)
         qtbot.waitUntil(started.is_set)
@@ -151,9 +157,8 @@ def test_run_button_worker_lifecycle(window, qtbot, monkeypatch, command, outcom
 
 
 @pytest.mark.parametrize("command", ["train", "predict"])
-def test_invalid_form_does_not_start_worker(window, qtbot, command):
-    widget, errors = window
-    widget.select_tab(command)
+def test_invalid_form_does_not_start_worker(make_window, qtbot, command):
+    widget, errors = make_window(command)
     form = widget.train_widget.model_section.hyperparameters_form if command == "train" else widget.predict_widget.runtime_form
     field = "learning_rate" if command == "train" else "num_devices"
     setattr(form, field, "not a number")
@@ -165,12 +170,43 @@ def test_invalid_form_does_not_start_worker(window, qtbot, command):
     assert "not a number" in errors[0][1]
     assert widget._thread is widget._worker is None
     assert widget.run_button.isEnabled()
-    assert widget.command_tabs.isEnabled()
+    assert widget.active_widget().isEnabled()
+
+
+def test_train_and_predict_windows_keep_worker_logs_separate(make_window, qtbot, monkeypatch):
+    train_window, train_errors = make_window("train")
+    predict_window, predict_errors = make_window("predict")
+    release = threading.Event()
+    stdout = sys.stdout
+
+    def run_process(worker):
+        worker.log.emit(f"{worker.command_name} worker progress\n")
+        assert release.wait(10)
+        return {
+            "ok": True,
+            "command": worker.command_name,
+            "result": "model.ckpt" if worker.command_name == "train" else [],
+            "time_offset_seconds": 0.0,
+        }
+
+    monkeypatch.setattr(gui.JobWorker, "_run_train_in_process", run_process)
+    train_window.run_button.click()
+    predict_window.run_button.click()
+    try:
+        qtbot.waitUntil(lambda: "train worker progress" in train_window.log_output.toPlainText())
+        qtbot.waitUntil(lambda: "predict worker progress" in predict_window.log_output.toPlainText())
+        assert "predict worker progress" not in train_window.log_output.toPlainText()
+        assert "train worker progress" not in predict_window.log_output.toPlainText()
+        assert sys.stdout is stdout
+    finally:
+        release.set()
+        qtbot.waitUntil(lambda: train_window._thread is None and predict_window._thread is None, timeout=10_000)
+    assert not train_errors and not predict_errors
 
 
 @pytest.mark.parametrize("contents", ["", "- list\n- instead of mapping\n", "mode: [broken", "mode: predict\nbatch_size: bad\n"])
-def test_load_button_reports_bad_yaml_and_recovers(window, qtbot, monkeypatch, tmp_path, contents):
-    widget, errors = window
+def test_load_button_reports_bad_yaml_and_recovers(make_window, qtbot, monkeypatch, tmp_path, contents):
+    widget, errors = make_window("predict")
     path = tmp_path / "config.yaml"
     path.write_text(contents, encoding="utf-8")
     monkeypatch.setattr(gui.QFileDialog, "getOpenFileName", lambda *a, **k: (str(path), "yaml"))

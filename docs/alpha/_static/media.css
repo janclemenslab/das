@@ -1,0 +1,10 @@
+article video {
+    display: block;
+    width: 100%;
+    height: auto;
+    background: #17191c;
+}
+
+article figure figcaption {
+    margin-top: 0.5rem;
+}

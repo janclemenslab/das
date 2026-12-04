@@ -40,7 +40,10 @@ def main():
         return result.stdout
 
     assert "CLI for DAS." in run("help", ["--help"])
-    assert f"DAS {version('das')}" in run("version", ["version"])
+    version_report = run("version", ["version"])
+    assert f"DAS {version('das')}" in version_report
+    assert "PyTorch" in version_report and "torchaudio" in version_report
+    assert "xarray-behave" in version_report and "PySide6" in version_report
     assert yaml.safe_load(run("train-config", ["train", "--config", "fly", "--print-config"]))["mode"] == "train"
     assert yaml.safe_load(run("predict-config", ["predict", "--print-config"]))["mode"] == "predict"
     assert "--skip-dialog" in run("gui-help", ["gui", "--help"])

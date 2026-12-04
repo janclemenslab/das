@@ -27,20 +27,17 @@ dependencies = [
     'torch',
     'torchaudio',
     'magicgui',
-    'xarray-behave>=1.0',
+    'xarray-behave>=1.0.1',
 ]
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-xdist", "pytest-qt", "flit>=3.2,<4"]
 legacy = ["keras~=3.15.1"]
-doc = [
-       "sphinx", "furo", "ghp-import",
-       "myst-nb", "sphinx-panels",
-       ]
+doc = ["sphinx", "furo", "myst-parser"]
 
 [project.urls]
-source = "https://github.com/janclemenslab/das/tree/v1.0"
-documentation = "https://github.com/janclemenslab/das/blob/v1.0/docs/alpha/quickstart.md"
+source = "https://github.com/janclemenslab/das/tree/v1.0.1"
+documentation = "https://janclemenslab.org/das/"
 
 [project.scripts]
 das = "das.cli:cli_main"

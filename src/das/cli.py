@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import MISSING, fields
+from importlib import import_module, metadata
+import platform
 import sys
 from time import sleep
 
@@ -161,7 +163,7 @@ def _command_descriptions() -> dict[str, str]:
         "train": "Train a model on annotated audio.",
         "predict": "Run inference and optionally evaluate against annotation CSV files.",
         "gui": "Deprecated alias for das [source].",
-        "version": "Show the installed DAS version.",
+        "version": "Show DAS version and environment details.",
     }
 
 
@@ -188,7 +190,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _HelpOnlyArgumentParser(
         prog="das",
         description="CLI for DAS.",
-        epilog="Use das [source] to launch the GUI and das gui --help for GUI options.",
+        epilog=(
+            "Use das [source] to open the annotation GUI and das gui --help for its options. "
+            "Run das train or das predict without options to open the corresponding setup window."
+        ),
         allow_abbrev=False,
     )
     subcommands = parser.add_subparsers(dest="command", parser_class=_HelpOnlyArgumentParser)
@@ -269,7 +274,62 @@ def _print_startup_banner() -> None:
 
 
 def _print_version() -> None:
-    print(f"DAS {__version__}")
+    import h5py
+    import numpy as np
+    import pandas as pd
+    from rich import box
+    from rich.console import Console
+    from rich.table import Table
+    import scipy
+    import sklearn
+    import torch
+    import xarray as xr
+
+    table = Table("Component", "Version or status", title=f"DAS {__version__}", title_justify="left", box=box.SIMPLE_HEAD)
+    table.add_row("Platform", platform.platform())
+    table.add_row("Python", sys.version)
+
+    try:
+        import xarray_behave
+        import qtpy
+        import pyqtgraph
+
+        import_module("xarray_behave.gui.app")
+    except (ImportError, OSError):
+        table.add_row("GUI", "Not available")
+    else:
+        table.add_row("GUI", "Available")
+        table.add_row("xarray-behave", xarray_behave.__version__)
+        table.add_row("pyqtgraph", pyqtgraph.__version__)
+        table.add_row(qtpy.API_NAME, qtpy.PYQT_VERSION or qtpy.PYSIDE_VERSION)
+        table.add_row("Qt", qtpy.QT_VERSION)
+
+    table.add_row("PyTorch", torch.__version__)
+    for package, label in (("torchaudio", "torchaudio"), ("lightning", "Lightning"), ("keras", "Keras (optional)")):
+        try:
+            installed_version = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            installed_version = "Not installed"
+        table.add_row(label, installed_version)
+
+    gpu = "Not available"
+    if torch.cuda.is_available():
+        gpu = "Available (ROCm)" if torch.version.hip else "Available (CUDA)"
+    elif torch.backends.mps.is_available():
+        gpu = "Available (MPS)"
+    table.add_row("GPU", gpu)
+    if torch.version.cuda:
+        table.add_row("CUDA build", torch.version.cuda)
+    if torch.version.hip:
+        table.add_row("ROCm build", torch.version.hip)
+
+    table.add_row("pandas", pd.__version__)
+    table.add_row("NumPy", np.__version__)
+    table.add_row("h5py", h5py.__version__)
+    table.add_row("SciPy", scipy.__version__)
+    table.add_row("scikit-learn", sklearn.__version__)
+    table.add_row("xarray", xr.__version__)
+    Console(markup=False, highlight=False).print(table)
 
 
 def parse_command_config(argv: list[str] | None = None) -> Config:
@@ -328,6 +388,15 @@ def cli_main(argv: list[str] | None = None):
     if not raw_argv:
         _print_startup_banner()
         return _launch_gui(["das"], startup_config=Config(mode="train"))
+    if raw_argv in (["train"], ["predict"]):
+        command = raw_argv[0]
+        print(
+            f"Called without arguments. Opening the GUI. Run `das {command} --help` for command-line usage and options.",
+            flush=True,
+        )
+        from .gui_app import main
+
+        return main(["das"], mode=command)
     if raw_argv[0] == "version":
         build_parser().parse_args(raw_argv)
         _print_version()
@@ -340,7 +409,7 @@ def cli_main(argv: list[str] | None = None):
     if raw_argv[0] == "gui":
         if explicit_gui:
             print(
-                "'das gui' is deprecated. Use 'das' or 'uvx das' to open the GUI. "
+                "'das gui' is deprecated. Use 'das' or run uvx \"das>=1\" to open the GUI. "
                 "Starting the GUI in 4 seconds.",
                 file=sys.stderr,
                 flush=True,

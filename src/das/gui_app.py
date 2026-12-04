@@ -37,6 +37,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 import yaml
+from xarray_behave.gui.style_profile import compact_stylesheet
 
 from .config import (
     BUILTIN_CONFIG_OPTIONS,
@@ -2399,14 +2400,17 @@ class JobWorker(QObject):
         }
 
     def run(self) -> None:
-        writer = _SignalWriter(self.log.emit)
-        stdout_tee = _TeeWriter(sys.__stdout__ or sys.stdout, writer)
-        stderr_tee = _TeeWriter(sys.__stderr__ or sys.stderr, writer)
-        root_logger = logging.getLogger()
-        gui_log_handler = _SignalLogHandler(self.log.emit)
-        root_logger.addHandler(gui_log_handler)
         try:
-            with contextlib.ExitStack() as stack, contextlib.redirect_stdout(stdout_tee), contextlib.redirect_stderr(stderr_tee):
+            with contextlib.ExitStack() as stack:
+                # Subprocess output already reaches this worker through its own pipe.
+                if not self.run_train_in_process:
+                    writer = _SignalWriter(self.log.emit)
+                    stack.enter_context(contextlib.redirect_stdout(_TeeWriter(sys.__stdout__ or sys.stdout, writer)))
+                    stack.enter_context(contextlib.redirect_stderr(_TeeWriter(sys.__stderr__ or sys.stderr, writer)))
+                    root_logger = logging.getLogger()
+                    gui_log_handler = _SignalLogHandler(self.log.emit)
+                    root_logger.addHandler(gui_log_handler)
+                    stack.callback(root_logger.removeHandler, gui_log_handler)
                 if self.command_name == "train" and self.audio is not None:
                     data_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="das-current-audio-")))
                     soundfile.write(data_dir / "current.wav", self.audio, self.samplerate, subtype="FLOAT")
@@ -2441,8 +2445,6 @@ class JobWorker(QObject):
                 if prediction_after_train is not None:
                     payload["prediction_after_train"] = prediction_after_train
             self.finished.emit(payload)
-        finally:
-            root_logger.removeHandler(gui_log_handler)
 
 
 class DASConformerWindow(QMainWindow):
@@ -2459,6 +2461,8 @@ class DASConformerWindow(QMainWindow):
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
+        self.setObjectName("dasCommandWindow")
+        self.setStyleSheet(compact_stylesheet())
         icon = QIcon(str(files("xarray_behave").joinpath("gui", "icon.png")))
         QApplication.instance().setWindowIcon(icon)
         self.setWindowIcon(icon)
@@ -2467,21 +2471,23 @@ class DASConformerWindow(QMainWindow):
         self.annotated_region_provider = annotated_region_provider
         self.current_annotations_provider = current_annotations_provider
         self.on_predictions = on_predictions
-        self.setWindowTitle("DAS")
+        # Annotation viewers pass the command through the initial_tab keyword.
+        self._command_name = initial_tab
+        if startup_config is not None:
+            self._command_name = "predict" if startup_config.mode == "predict" else "train"
+        self.setWindowTitle("DAS Train" if self._command_name == "train" else "DAS Predict")
         self.resize(1100, 850)
 
-        self.command_tabs = QTabWidget()
-        self.train_widget = TrainCommandWidget(
-            current_audio_available=current_audio_provider is not None,
-            current_annotations_provider=current_annotations_provider,
-        )
-        self.predict_widget = PredictCommandWidget(current_audio_available=current_audio_provider is not None)
-        self.command_tabs.addTab(self.train_widget, "Train")
-        self.command_tabs.addTab(self.predict_widget, "Predict")
-        self.command_tabs.currentChanged.connect(self._update_run_button)
-        self.train_widget.prediction_form.predict_after_train_combo.currentTextChanged.connect(
-            self._refresh_predict_after_train_duration_default
-        )
+        if self._command_name == "train":
+            self.train_widget = TrainCommandWidget(
+                current_audio_available=current_audio_provider is not None,
+                current_annotations_provider=current_annotations_provider,
+            )
+            self.train_widget.prediction_form.predict_after_train_combo.currentTextChanged.connect(
+                self._refresh_predict_after_train_duration_default
+            )
+        else:
+            self.predict_widget = PredictCommandWidget(current_audio_available=current_audio_provider is not None)
 
         self.preset_dropdown = QComboBox()
         self.preset_dropdown.addItem("Apply Built-in Config...", None)
@@ -2494,8 +2500,7 @@ class DASConformerWindow(QMainWindow):
         self.save_button = QPushButton("Save Config")
         self.stop_early_button = QPushButton("Stop early")
         self.cancel_button = QPushButton("Cancel")
-        self.run_button = QPushButton()
-        self._update_run_button()
+        self.run_button = QPushButton("Start Training" if self._command_name == "train" else "Start Prediction")
         self.stop_early_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
 
@@ -2530,7 +2535,7 @@ class DASConformerWindow(QMainWindow):
 
         central = QWidget()
         central_layout = QVBoxLayout(central)
-        central_layout.addWidget(self.command_tabs)
+        central_layout.addWidget(self.active_widget())
         central_layout.addWidget(footer)
         central_layout.addWidget(self.log_output)
         self.setCentralWidget(central)
@@ -2542,20 +2547,10 @@ class DASConformerWindow(QMainWindow):
         self._running_command: str | None = None
         self._hard_cancel_requested = False
 
-        if startup_config:
+        if startup_config is not None:
             self.load_config(startup_config)
-        else:
-            self.select_tab(initial_tab)
-        self._refresh_predict_after_train_duration_default()
-
-    def select_tab(self, tab: Literal["train", "predict"]) -> None:
-        if tab == "train":
-            self.command_tabs.setCurrentWidget(self.train_widget)
-        elif tab == "predict":
-            self.command_tabs.setCurrentWidget(self.predict_widget)
-        else:
-            raise ValueError(f"Unknown DAS tab: {tab!r}")
-        self._update_run_button()
+        if self._command_name == "train":
+            self._refresh_predict_after_train_duration_default()
 
     def _append_log(self, text: str) -> None:
         cursor = self.log_output.textCursor()
@@ -2572,32 +2567,20 @@ class DASConformerWindow(QMainWindow):
     def _append_log_line(self, text: str) -> None:
         self._append_log(f"{text}\n")
 
-    def _update_run_button(self, *_args) -> None:
-        labels = {
-            "train": "Start Training",
-            "predict": "Start Prediction",
-        }
-        self.run_button.setText(labels[self.active_command_name()])
-
-    def active_command_name(self) -> str:
-        current = self.command_tabs.currentWidget()
-        if current is self.predict_widget:
-            return "predict"
-        return "train"
+    def active_command_name(self) -> Literal["train", "predict"]:
+        return self._command_name
 
     def active_widget(self) -> TrainCommandWidget | PredictCommandWidget:
-        return self.command_tabs.currentWidget()
+        return self.train_widget if self._command_name == "train" else self.predict_widget
 
-    def _config_for_mode(self, mode: Literal["train", "predict"]) -> Config:
+    def _config_for_current_form(self) -> Config:
         try:
-            if mode == "predict":
-                return self.predict_widget.build_config()
-            return self.train_widget.build_config()
+            return self.active_widget().build_config()
         except Exception:
-            return Config(mode=mode)
+            return Config(mode=self._command_name)
 
     def _set_running(self, running: bool) -> None:
-        self.command_tabs.setEnabled(not running)
+        self.active_widget().setEnabled(not running)
         self.preset_dropdown.setEnabled(not running)
         self.load_button.setEnabled(not running)
         self.save_button.setEnabled(not running)
@@ -2723,7 +2706,7 @@ class DASConformerWindow(QMainWindow):
         if self._cancel_event is not None:
             self._cancel_event.set()
 
-    def _detect_config_command(self, path: str) -> str:
+    def _detect_config_command(self, path: str) -> Literal["train", "predict"]:
         payload = yaml.safe_load(Path(path).expanduser().read_text(encoding="utf-8"))
         if payload is None:
             raise ValueError(f"Config file '{path}' is empty.")
@@ -2731,30 +2714,45 @@ class DASConformerWindow(QMainWindow):
             raise ValueError(f"Expected '{path}' to contain a YAML mapping.")
         mode = payload.get("mode")
         if mode in {"train", "predict"}:
-            return str(mode)
+            return mode
         if payload.get("checkpoint"):
             return "predict"
         return self.active_command_name()
 
     def load_config_path(self, path: str) -> None:
         command_name = self._detect_config_command(path)
+        window = self
         try:
-            if command_name == "train":
-                self.command_tabs.setCurrentWidget(self.train_widget)
-                self.train_widget.load_state(load_train_gui_state_from_yaml(path))
+            if command_name == "predict":
+                state = load_predict_gui_state_from_yaml(path)
             else:
-                self.command_tabs.setCurrentWidget(self.predict_widget)
-                self.predict_widget.load_state(load_predict_gui_state_from_yaml(path))
+                state = load_train_gui_state_from_yaml(path)
+            if command_name != self._command_name:
+                window = DASConformerWindow(
+                    initial_tab=command_name,
+                    current_audio_provider=self.current_audio_provider,
+                    current_duration_provider=self.current_duration_provider,
+                    annotated_region_provider=self.annotated_region_provider,
+                    current_annotations_provider=self.current_annotations_provider,
+                    on_predictions=self.on_predictions,
+                    parent=self.parentWidget() or self,
+                )
+                window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            window.active_widget().load_state(state)
         except Exception as exc:
+            if window is not self:
+                window.close()
             raise ValueError(str(exc)) from exc
-        self._append_log_line(f"Loaded config from {path}")
+        window._append_log_line(f"Loaded config from {path}")
+        if window is not self:
+            window.show()
 
     def load_config(self, config: Config) -> None:
-        if config.mode == "predict":
-            self.command_tabs.setCurrentWidget(self.predict_widget)
+        if (config.mode == "predict") != (self._command_name == "predict"):
+            raise ValueError(f"Open the {config.mode.title()} window to load this configuration.")
+        if self._command_name == "predict":
             self.predict_widget.load_state(predict_config_to_gui_state(config))
         else:
-            self.command_tabs.setCurrentWidget(self.train_widget)
             self.train_widget.load_state(train_config_to_gui_state(config))
 
     def apply_selected_preset(self, index: int) -> None:
@@ -2764,7 +2762,7 @@ class DASConformerWindow(QMainWindow):
 
         mode = self.active_command_name()
         try:
-            config = Config.from_config_sources([str(preset_name)], mode=mode, base=self._config_for_mode(mode))
+            config = Config.from_config_sources([str(preset_name)], mode=mode, base=self._config_for_current_form())
             self.load_config(config)
         except Exception:
             self._show_error("Apply Config Failed", traceback.format_exc())
@@ -2972,12 +2970,17 @@ class DASConformerWindow(QMainWindow):
             self._set_running(False)
 
 
-def main(argv: list[str] | None = None, *, startup_config: Config | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    mode: Literal["train", "predict"] = "train",
+    startup_config: Config | None = None,
+) -> int:
     app = QApplication.instance()
     owns_app = app is None
     if app is None:
         app = QApplication(sys.argv if argv is None else argv)
-    window = DASConformerWindow(startup_config=startup_config)
+    window = DASConformerWindow(initial_tab=mode, startup_config=startup_config)
     window.show()
     if not owns_app:
         return 0

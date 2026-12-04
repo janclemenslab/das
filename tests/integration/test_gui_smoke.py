@@ -39,8 +39,9 @@ def test_gui_import_and_accelerator_exit_cleanly(tmp_path):
     assert result.returncode == 0, f"Accelerator process exited with {result.returncode}:\n{result.stdout}{result.stderr}"
 
 
-@pytest.mark.parametrize("argv", [[], ["gui"], ["gui", "--config", "fly"]])
+@pytest.mark.parametrize("argv", [[], ["gui"], ["gui", "--config", "fly"], ["--config", "predict.yaml"]])
 def test_cli_opens_annotation_window_and_das_menu(argv, tmp_path):
+    (tmp_path / "predict.yaml").write_text("mode: predict\ncheckpoint: model.ckpt\nbatch_size: 3\n", encoding="utf-8")
     probe = textwrap.dedent("""\
         import sys
         import traceback
@@ -60,16 +61,23 @@ def test_cli_opens_annotation_window_and_das_menu(argv, tmp_path):
                 parent = parents[0]
                 dialogs = [w for w in app.topLevelWidgets() if isinstance(w, DASConformerWindow)]
                 assert len(dialogs) == (1 if "--config" in sys.argv else 0)
-                if dialogs:
+                if dialogs and sys.argv[-1] == "predict.yaml":
+                    assert dialogs[0].active_command_name() == "predict"
+                    assert dialogs[0].predict_widget.build_config().batch_size == 3
+                elif dialogs:
                     assert dialogs[0].active_command_name() == "train"
                     assert dialogs[0].train_widget.build_config().encoder_type == "tcn"
                 actions = {action.text(): action for action in parent.das_menu.actions()}
+                opened = []
                 for name, mode in [("Train", "train"), ("Predict", "predict")]:
                     actions[name].trigger()
                     dialog = parent._das_windows[-1]
                     assert isinstance(dialog, DASConformerWindow)
                     assert dialog.isVisible()
                     assert dialog.active_command_name() == mode
+                    opened.append(dialog)
+                assert opened[0] is not opened[1]
+                assert all(dialog.isVisible() for dialog in opened)
                 checked.append(True)
             except Exception:
                 traceback.print_exc()
@@ -123,7 +131,7 @@ def test_train_and_predict_from_buttons_with_real_processes(qtbot, monkeypatch, 
     monkeypatch.setattr(window, "_show_error", lambda title, message: errors.append((title, message)))
     window.show()
 
-    def run_job():
+    def run_job(window):
         try:
             qtbot.mouseClick(window.run_button, Qt.MouseButton.LeftButton)
             qtbot.waitUntil(lambda: window._thread is None, timeout=60_000)
@@ -135,19 +143,26 @@ def test_train_and_predict_from_buttons_with_real_processes(qtbot, monkeypatch, 
         assert window.run_button.isEnabled()
         assert window._worker is None
 
-    run_job()
+    run_job(window)
 
     checkpoints = list((output_dir / "checkpoints").glob("*.ckpt"))
     assert checkpoints
     assert "Training finished. Checkpoint:" in window.log_output.toPlainText()
 
-    window.select_tab("predict")
+    window = gui.DASConformerWindow(
+        initial_tab="predict",
+        current_audio_provider=lambda start, stop: (audio, 1_000, start),
+        on_predictions=lambda rows, offset: callbacks.append((rows, offset)),
+    )
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window, "_show_error", lambda title, message: errors.append((title, message)))
+    window.show()
     prediction = window.predict_widget
     prediction.paths_form.checkpoint = str(checkpoints[0])
     prediction.trainer_form.accelerator = "cpu"
     prediction.runtime_form.num_devices = "1"
     prediction.current_audio_widget.start_seconds_field.setText("2.0")
-    run_job()
+    run_job(window)
 
     assert len(callbacks) == 1
     assert isinstance(callbacks[0][0], pd.DataFrame)
@@ -157,7 +172,7 @@ def test_train_and_predict_from_buttons_with_real_processes(qtbot, monkeypatch, 
     prediction.source_combo.setCurrentText("File or folder")
     prediction.paths_form.data_dir = str(data_dir / "clip0.wav")
     prediction.prediction_form.output_suffix = "_gui_predictions.csv"
-    run_job()
+    run_job(window)
 
     output = data_dir / "clip0_gui_predictions.csv"
     assert output.exists()

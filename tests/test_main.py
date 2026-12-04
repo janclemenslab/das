@@ -269,6 +269,25 @@ def test_cli_main_without_args_starts_gui(monkeypatch: pytest.MonkeyPatch, capsy
     assert "das version" in banner
 
 
+@pytest.mark.parametrize("command", ["train", "predict"])
+def test_cli_main_bare_command_opens_setup_window(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command):
+    from das import gui_app
+
+    calls = []
+
+    def open_setup(argv, *, mode):
+        message = capsys.readouterr().out
+        assert "Called without arguments. Opening the GUI." in message
+        assert f"`das {command} --help`" in message
+        calls.append((argv, mode))
+        return 0
+
+    monkeypatch.setattr(gui_app, "main", open_setup)
+
+    assert cli.cli_main([command]) == 0
+    assert calls == [(["das"], command)]
+
+
 def test_cli_main_with_config_starts_gui(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     config_path = tmp_path / "predict.yaml"
     config_path.write_text("mode: predict\nbatch_size: 23\n", encoding="utf-8")
@@ -303,24 +322,41 @@ def test_top_level_help_lists_commands(capsys: pytest.CaptureFixture[str]):
     assert "label" not in help_text
     assert "embed" not in help_text
     assert "gui                 Deprecated alias for das [source]." in help_text
-    assert "version             Show the installed DAS version." in help_text
+    assert "version             Show DAS version and environment details." in help_text
 
 
-def test_cli_main_version_prints_package_version(capsys: pytest.CaptureFixture[str]):
+def test_cli_main_version_prints_environment_details(capsys: pytest.CaptureFixture[str]):
     import das
 
     assert cli.cli_main(["version"]) == 0
-    assert capsys.readouterr().out == f"DAS {das.__version__}\n"
+    output = capsys.readouterr()
+    assert f"DAS {das.__version__}" in output.out
+    assert str(torch.__version__) in output.out
+    for label in ("Platform", "Python", "GUI", "PyTorch", "torchaudio", "GPU", "Keras (optional)", "scikit-learn"):
+        assert label in output.out
+    assert "INFO:" not in output.out
+    assert output.err == ""
 
 
-def test_parse_command_config_version_exits_after_printing_version(capsys: pytest.CaptureFixture[str]):
-    import das
+def test_parse_command_config_version_exits_after_printing_version(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    from importlib import metadata
+
+    distribution_version = metadata.version
+
+    def version_without_keras(package):
+        if package == "keras":
+            raise metadata.PackageNotFoundError(package)
+        return distribution_version(package)
+
+    monkeypatch.setattr(metadata, "version", version_without_keras)
 
     with pytest.raises(SystemExit) as exc_info:
         cli.parse_command_config(["version"])
 
     assert exc_info.value.code == 0
-    assert capsys.readouterr().out == f"DAS {das.__version__}\n"
+    output = capsys.readouterr().out
+    keras_row = next(line for line in output.splitlines() if "Keras (optional)" in line)
+    assert "Not installed" in keras_row
 
 
 @pytest.mark.parametrize("removed_flag", ["--frontend-type", "--encoder-type", "--decoder-type"])
@@ -834,7 +870,7 @@ def test_gui_alias_warns_and_waits_before_launch(monkeypatch: pytest.MonkeyPatch
     def fake_sleep(seconds):
         notice = capsys.readouterr().err
         assert "'das gui' is deprecated" in notice
-        assert "'uvx das'" in notice
+        assert 'uvx "das>=1"' in notice
         calls.append(seconds)
 
     def fake_launch_gui(argv, *, startup_config=None):
