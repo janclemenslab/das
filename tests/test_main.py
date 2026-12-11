@@ -1023,7 +1023,7 @@ def test_predict_whisperseg_raw_audio_prints_prediction_summary(monkeypatch: pyt
         cluster_codebook = {"song": 0}
 
     monkeypatch.setattr(api, "_is_whisperseg_predict_checkpoint", lambda checkpoint: checkpoint == "model.ckpt")
-    monkeypatch.setattr(api, "_whisper_segmenter", lambda config: FakeSegmenter())
+    monkeypatch.setattr(api, "_whisper_segmenter", lambda config, *, verbose=False: FakeSegmenter())
     monkeypatch.setattr(api, "_whisper_model_samplerate", lambda segmenter: 100)
     monkeypatch.setattr(
         api,
@@ -1388,7 +1388,7 @@ def test_whisperseg_evaluation_uses_shared_report_printer(monkeypatch: pytest.Mo
     )
     captured = {}
 
-    monkeypatch.setattr(api, "_whisper_segmenter", lambda config: FakeSegmenter())
+    monkeypatch.setattr(api, "_whisper_segmenter", lambda config, *, verbose=False: FakeSegmenter())
     monkeypatch.setattr(api, "load_audio_array", lambda audio_file, **kwargs: (np.zeros(4, dtype=np.float32), 4))
     monkeypatch.setattr(
         api,
@@ -1420,7 +1420,7 @@ def test_predict_whisperseg_evaluate_prints_report_not_predictions(monkeypatch: 
     fake_datamodule = object()
 
     monkeypatch.setattr(api, "_is_whisperseg_predict_checkpoint", lambda checkpoint: checkpoint == "model.ckpt")
-    monkeypatch.setattr(api, "_whisper_segmenter", lambda config: FakeSegmenter())
+    monkeypatch.setattr(api, "_whisper_segmenter", lambda config, *, verbose=False: FakeSegmenter())
     monkeypatch.setattr(api, "_whisper_audio_paths", lambda data_dir: [Path("clip.wav")])
     monkeypatch.setattr(api, "load_audio_array", lambda audio_file, **kwargs: (np.zeros(4, dtype=np.float32), 4))
     monkeypatch.setattr(
@@ -1470,7 +1470,7 @@ def test_predict_whisperseg_passes_merge_to_annotation_writer(
     calls = []
 
     monkeypatch.setattr(api, "_is_whisperseg_predict_checkpoint", lambda checkpoint: checkpoint == "model.ckpt")
-    monkeypatch.setattr(api, "_whisper_segmenter", lambda config: FakeSegmenter())
+    monkeypatch.setattr(api, "_whisper_segmenter", lambda config, *, verbose=False: FakeSegmenter())
     monkeypatch.setattr(api, "_whisper_audio_paths", lambda data_dir: [Path("clip.wav")])
     monkeypatch.setattr(api, "load_audio_array", lambda audio_file, **kwargs: (np.zeros(4, dtype=np.float32), 4))
     monkeypatch.setattr(
@@ -1510,7 +1510,7 @@ def test_predict_whisperseg_skips_existing_outputs(tmp_path: Path, monkeypatch: 
     loaded_paths = []
 
     monkeypatch.setattr(api, "_is_whisperseg_predict_source", lambda checkpoint: True)
-    monkeypatch.setattr(api, "_whisper_segmenter", lambda config: object())
+    monkeypatch.setattr(api, "_whisper_segmenter", lambda config, *, verbose: object())
     monkeypatch.setattr(
         api,
         "_whisper_audio_paths_for_config",
@@ -1547,11 +1547,11 @@ def test_predict_whisperseg_skips_existing_outputs(tmp_path: Path, monkeypatch: 
 
 @pytest.mark.parametrize("verbose", [False, True])
 @pytest.mark.parametrize("num_files", [1, 2])
-def test_predict_whisperseg_passes_progress_settings(monkeypatch: pytest.MonkeyPatch, verbose, num_files):
+def test_predict_whisperseg_passes_progress_settings(monkeypatch: pytest.MonkeyPatch, capsys, verbose, num_files):
     progress_kwargs = {}
     chunk_progress = []
 
-    monkeypatch.setattr(api, "_whisper_segmenter", lambda config: object())
+    monkeypatch.setattr(api, "_whisper_segmenter", lambda config, *, verbose: object())
     monkeypatch.setattr(api, "_whisper_audio_paths_for_config", lambda config: [Path(f"{index}.wav") for index in range(num_files)])
     monkeypatch.setattr(api, "load_audio_array", lambda audio_file, **kwargs: (np.zeros(4, dtype=np.float32), 4))
 
@@ -1576,13 +1576,23 @@ def test_predict_whisperseg_passes_progress_settings(monkeypatch: pytest.MonkeyP
 
     assert progress_kwargs == {"desc": "Predicting files", "unit": "file", "disable": not verbose or num_files < 2}
     assert chunk_progress == [verbose] * num_files
+    output = capsys.readouterr().out
+    if verbose:
+        assert "Finding audio in data." in output
+        if num_files == 1:
+            assert "Reading audio from 0.wav." in output
+            assert "Predicting 0.wav." in output
+        else:
+            assert "Predicting 2 audio files." in output
+    else:
+        assert output == ""
 
 
 def test_predict_whisperseg_stop_event_finishes_current_file(monkeypatch: pytest.MonkeyPatch):
     stop_event = threading.Event()
     predicted_files = []
 
-    monkeypatch.setattr(api, "_whisper_segmenter", lambda config: object())
+    monkeypatch.setattr(api, "_whisper_segmenter", lambda config, *, verbose: object())
     monkeypatch.setattr(api, "_whisper_audio_paths_for_config", lambda config: [Path("one.wav"), Path("two.wav")])
     monkeypatch.setattr(api, "load_audio_array", lambda audio_file, **kwargs: (np.zeros(4, dtype=np.float32), 4))
 

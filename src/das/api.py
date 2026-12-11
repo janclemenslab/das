@@ -411,10 +411,15 @@ def _resolve_whisper_device(accelerator: str) -> str:
     return "cpu"
 
 
-def _whisper_segmenter(config: Config):
+def _whisper_segmenter(config: Config, *, verbose: bool = False):
+    checkpoint = resolve_model_checkpoint(config.checkpoint, verbose=verbose)
+    device = _resolve_whisper_device(str(config.accelerator))
+    if verbose:
+        print(f"Loading model {config.checkpoint} on {device}.", flush=True)
+
     from .whisperseg.model import WhisperSegmenter
 
-    return WhisperSegmenter(resolve_model_checkpoint(config.checkpoint), device=_resolve_whisper_device(str(config.accelerator)))
+    return WhisperSegmenter(checkpoint, device=device)
 
 
 def _whisper_segment_audio(
@@ -739,7 +744,7 @@ def _predict_whisperseg(
         raise ValueError("Provide checkpoint for prediction.")
 
     _seed_if_requested(config, verbose=verbose)
-    segmenter = _whisper_segmenter(config)
+    segmenter = _whisper_segmenter(config, verbose=verbose)
     model_samplerate = _whisper_model_samplerate(segmenter)
     if audio is not None:
         if config.evaluate:
@@ -748,6 +753,7 @@ def _predict_whisperseg(
             raise ValueError("samplerate is required when predicting from raw audio.")
         if verbose:
             _log_prediction_samplerates([int(samplerate)], model_samplerate or int(samplerate))
+            print("Predicting audio.", flush=True)
         frame = _whisper_segment_audio(segmenter, config, audio, int(samplerate), verbose=verbose)
         if verbose:
             _print_prediction_summary(frame)
@@ -763,7 +769,15 @@ def _predict_whisperseg(
     frames: list[pd.DataFrame] = []
     written_files: list[str] = []
     source_samplerates = []
+    if verbose:
+        print(f"Finding audio in {config.data_dir}.", flush=True)
     audio_paths = _pending_prediction_audio_paths(config, _whisper_audio_paths_for_config(config))
+    if verbose:
+        if not audio_paths:
+            print("Skipping audio with existing annotations.", flush=True)
+        elif len(audio_paths) > 1:
+            action = "Predicting and writing annotations for" if write_outputs else "Predicting"
+            print(f"{action} {len(audio_paths)} audio files.", flush=True)
     for audio_path in tqdm(
         audio_paths,
         desc="Predicting files",
@@ -772,6 +786,8 @@ def _predict_whisperseg(
     ):
         if stop_event is not None and stop_event.is_set():
             break
+        if verbose and len(audio_paths) == 1:
+            print(f"Reading audio from {audio_path}.", flush=True)
         audio_data, sr = load_audio_array(
             audio_path,
             audio_dataset=config.audio_dataset,
@@ -779,6 +795,8 @@ def _predict_whisperseg(
         )
         audio_data = _whisper_normalize_audio_array(audio_data)
         source_samplerates.append(int(sr))
+        if verbose and len(audio_paths) == 1:
+            print(f"Predicting {audio_path.name}.", flush=True)
         frame = _whisper_segment_audio(segmenter, config, audio_data, int(sr), filename=audio_path.name, verbose=verbose)
         frames.append(frame)
         if write_outputs:
@@ -789,6 +807,8 @@ def _predict_whisperseg(
             )
             if config.existing_annotations == "skip" and output_path.exists():
                 continue
+            if verbose and len(audio_paths) == 1:
+                print(f"Writing annotations to {output_path}.", flush=True)
             prediction_results.write_annotation_file(
                 output_path,
                 frame.drop(columns=["filename"], errors="ignore"),
@@ -809,6 +829,7 @@ def _predict_whisperseg(
         log_model_samplerate = model_samplerate or (source_samplerates[0] if source_samplerates else 0)
         _log_prediction_samplerates(source_samplerates, log_model_samplerate)
         if config.evaluate and not bool(stop_event is not None and stop_event.is_set()):
+            print("Evaluating.", flush=True)
             report_datamodule = _build_whisperseg_report_datamodule(config, resolve_training_data_dir(config.data_dir))
             _print_whisperseg_evaluation_report(
                 config,
@@ -1272,7 +1293,11 @@ def _build_inference_trainer(config: Config, *, verbose: bool = False):
 
 
 def _prepare_inference(config: Config, *, verbose: bool = False) -> InferenceRuntime:
+    if verbose:
+        print(f"Loading model {config.checkpoint}.", flush=True)
     model, runtime = _load_predict_model(config.checkpoint, config=config)
+    if verbose:
+        print(f"Finding audio in {config.data_dir}.", flush=True)
     datamodule = _build_inference_datamodule(data_dir=config.data_dir, config=config, runtime=runtime)
     if verbose:
         _log_prediction_samplerates(getattr(datamodule, "source_samplerates", []), runtime.sr)
@@ -1380,7 +1405,11 @@ def predict(
     if stage == "predict" and all_audio_files is not None:
         inference.datamodule.all_audio_files = _pending_prediction_audio_paths(config, all_audio_files)
         if not inference.datamodule.all_audio_files:
+            if verbose and all_audio_files:
+                print("Skipping audio with existing annotations.", flush=True)
             return []
+    if verbose:
+        print("Preparing audio chunks.", flush=True)
     loader = _load_stage_dataloader(inference.datamodule, stage)
     if stop_event is not None and len(getattr(loader.dataset, "audio_files", [])) > 1:
         return _predict_files_until_stopped(
@@ -1391,8 +1420,12 @@ def predict(
             verbose=verbose,
         )
     _add_prediction_file_progress(inference.trainer, loader, verbose=verbose)
+    if verbose:
+        print(f"Predicting on {inference.device}.", flush=True)
 
     predictions = inference.trainer.predict(inference.model, dataloaders=loader)
+    if verbose:
+        print("Writing annotations." if config.output_dir != "" else "Preparing annotations.", flush=True)
     context = inference.context
     prediction_result, prediction_annotations = _prediction_outputs(
         config,
@@ -1497,6 +1530,9 @@ def _predict_files_until_stopped(
         progress_bar.disable()
     outputs: list[str] | list[pd.DataFrame] = []
     summary_annotations: list[pd.DataFrame] = []
+    if verbose:
+        action = "Predicting and writing annotations for" if config.output_dir != "" else "Predicting"
+        print(f"{action} {len(audio_files)} audio files on {inference.device}.", flush=True)
     for audio_file in tqdm(audio_files, desc="Predicting files", unit="file", disable=not verbose):
         if stop_event.is_set():
             break
@@ -1540,11 +1576,14 @@ def _predict_raw_audio(
         raise ValueError("split is only supported for data_dir prediction.")
 
     _seed_if_requested(config, verbose=verbose)
+    if verbose:
+        print(f"Loading model {config.checkpoint}.", flush=True)
     model, runtime = _load_predict_model(config.checkpoint, config=config)
     model_samplerate = int(round(runtime.sr))
     input_samplerate = model_samplerate if samplerate is None else int(samplerate)
     if verbose:
         _log_prediction_samplerates([input_samplerate], model_samplerate)
+        print("Preparing audio chunks.", flush=True)
     audio_arrays, single_input = _raw_audio_inputs(audio)
     audio_arrays = [_resample_raw_audio_array(item, input_samplerate, model_samplerate) for item in audio_arrays]
     dataset = _RawAudioDataset(
@@ -1569,8 +1608,12 @@ def _predict_raw_audio(
         pin_memory=torch.cuda.is_available(),
     )
     trainer = _build_inference_trainer(config, verbose=verbose)
+    if verbose:
+        print("Predicting audio.", flush=True)
     predictions = trainer.predict(model, dataloaders=loader)
 
+    if verbose:
+        print("Preparing annotations.", flush=True)
     annotations = prediction_results.prediction_annotations(
         dataset=dataset,
         predictions=predictions,

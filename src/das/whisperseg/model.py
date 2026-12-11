@@ -809,7 +809,9 @@ class WhisperSegmenterForEval(SegmenterBase):
             num_samples = max(len(audio) + int(padding_time * sr), 1)
             total_chunks += len(range(0, num_samples, audio_clip_length))
 
-        with tqdm(total=total_chunks, desc="Predicting chunks", unit="chunk", disable=not show_progress) as progress:
+        with tqdm(
+            total=total_chunks, desc="Predicting chunks (updates per batch)", unit="chunk", disable=not show_progress
+        ) as progress:
             for item in self.iter_sliced_audio_features(
                 audio, sr, min_frequency, spec_time_step, num_trials, max_frequency=max_frequency
             ):

@@ -9,10 +9,20 @@ MODEL_OPTIONS = {
 }
 
 
-def resolve_model_checkpoint(source: str) -> str:
+def resolve_model_checkpoint(source: str, *, verbose: bool = False) -> str:
     """Download a named release checkpoint on first use, using the Hub cache."""
     if source not in MODEL_OPTIONS:
         return source
-    from huggingface_hub import hf_hub_download
+    from huggingface_hub import constants, hf_hub_download, try_to_load_from_cache
 
-    return hf_hub_download(repo_id=MODEL_REPO, filename=MODEL_OPTIONS[source][1], token=False)
+    filename = MODEL_OPTIONS[source][1]
+    if verbose:
+        cached_path = try_to_load_from_cache(MODEL_REPO, filename)
+        if isinstance(cached_path, str):
+            print(f"Model found in cache {constants.HF_HUB_CACHE}.", flush=True)
+        else:
+            print(
+                f"Model not found in cache {constants.HF_HUB_CACHE}. Downloading from {constants.ENDPOINT}/{MODEL_REPO}.",
+                flush=True,
+            )
+    return hf_hub_download(repo_id=MODEL_REPO, filename=filename, token=False)
