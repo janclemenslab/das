@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import threading
+import warnings
 
 import lightning as L
 import numpy as np
@@ -28,7 +29,10 @@ from .data import (
 )
 from .data.training_store import TrainingStoreDataModule, training_store_info
 from .data.audio_dir import (
+    _annotations_clipped_to_intervals,
     _compute_chunk_starts,
+    scan_recordings,
+    _whisper_normalize_audio_array,
     _normalize_chunk,
     _resample_audio_array,
     _resolve_chunk_stride,
@@ -38,7 +42,6 @@ from .models import DASModel
 from .models.frontends import frontend_hop_seconds, normalize_frontend_config
 from . import prediction_results
 from .prediction_results import (
-    PredictionEvaluation,
     PredictionResultContext,
 )
 from .progress import TrainingLogProgress
@@ -65,6 +68,7 @@ class PredictRuntime:
     event_dist_max_ms: float | None = None
     syllable_postprocessor: str | None = None
     legacy_data_padding: int = 0
+    splits: dict | None = None
 
 
 @dataclass
@@ -317,17 +321,6 @@ def _raw_audio_inputs(audio) -> tuple[list[np.ndarray], bool]:
     return [np.asarray(audio, dtype=np.float32)], True
 
 
-def _whisper_normalize_audio_array(audio) -> np.ndarray:
-    array = np.asarray(audio, dtype=np.float32)
-    if array.ndim == 1:
-        return array
-    if array.ndim != 2:
-        raise ValueError(f"Expected audio with 1 or 2 dimensions, got shape {array.shape}.")
-    if array.shape[0] <= 32 < array.shape[1]:
-        array = array.T
-    return np.mean(array, axis=1).astype(np.float32)
-
-
 def _whisper_prediction_to_dataframe(prediction: dict, *, filename: str | None = None) -> pd.DataFrame:
     frame = pd.DataFrame(
         {
@@ -390,15 +383,9 @@ def _whisper_audio_paths(
 
 
 def _whisper_audio_paths_for_config(config: Config) -> list[Path]:
-    try:
-        return _whisper_audio_paths(
-            config.data_dir,
-            audio_dataset=config.audio_dataset,
-            data_samplerate_hz=config.data_samplerate_hz,
-        )
-    except TypeError:
-        # Some tests monkeypatch _whisper_audio_paths with the historical one-argument signature.
-        return _whisper_audio_paths(config.data_dir)
+    return _whisper_audio_paths(
+        config.data_dir, audio_dataset=config.audio_dataset, data_samplerate_hz=config.data_samplerate_hz
+    )
 
 
 def _resolve_whisper_device(accelerator: str) -> str:
@@ -462,7 +449,19 @@ def _whisper_segment_audio(
     return _whisper_scale_prediction_time(frame, time_scale)
 
 
-def _build_whisperseg_report_datamodule(config: Config, data_dir: str | Path) -> AudioDirDataModule:
+def _evaluation_splits(config, splits):
+    if not config.split:
+        return None
+    if splits is None:
+        warnings.warn(
+            "This checkpoint has no saved split. A new split may include recordings used for training. "
+            "For independent scores, evaluate a held-out folder without --split.",
+            RuntimeWarning, stacklevel=3,
+        )
+    return splits
+
+
+def _build_whisperseg_report_datamodule(config: Config, data_dir: str | Path, *, splits=None) -> AudioDirDataModule:
     return AudioDirDataModule(
         data_dir=data_dir,
         batch_size=int(config.batch_size),
@@ -478,6 +477,7 @@ def _build_whisperseg_report_datamodule(config: Config, data_dir: str | Path) ->
         audio_dataset=config.audio_dataset,
         data_samplerate_hz=config.data_samplerate_hz,
         split_seed=config.seed,
+        saved_splits=_evaluation_splits(config, splits),
     )
 
 
@@ -540,118 +540,32 @@ def _annotation_table_to_probabilities(
     return probabilities
 
 
-def _whisperseg_evaluation_components(
-    config: Config,
-    *,
-    checkpoint_path: str,
-    datamodule: AudioDirDataModule,
-    split: str | None,
-) -> tuple[np.ndarray, str, np.ndarray, str, float, dict[str, int], list[str]]:
-    subset = (
-        {
-            "audio": datamodule.annotated_audio_files,
-            "annotation_tables": datamodule.annotations,
-        }
-        if split is None
-        else datamodule.subsets[str(split)]
-    )
-    audio_files = list(subset["audio"])
-    annotation_tables = [
-        _whisperseg_report_annotation_table(annotations, ignore_class_names=bool(config.ignore_class_names))
-        for annotations in subset["annotation_tables"]
-    ]
-    if not audio_files:
-        raise ValueError("Evaluation requires at least one annotated audio file.")
-
-    segmenter_config = config.copy(mode="predict", checkpoint=checkpoint_path)
-    segmenter = _whisper_segmenter(segmenter_config)
-    frame_rate_hz = _whisperseg_report_frame_rate_hz(config, segmenter)
-    prediction_tables: list[pd.DataFrame] = []
-    loaded_audio: list[tuple[np.ndarray, int]] = []
-    for audio_file in audio_files:
-        audio, sr = load_audio_array(
-            audio_file,
-            audio_dataset=config.audio_dataset,
-            data_samplerate_hz=config.data_samplerate_hz,
-        )
-        audio = _whisper_normalize_audio_array(audio)
-        loaded_audio.append((audio, int(sr)))
-        prediction_tables.append(
-            _whisper_segment_audio(segmenter, segmenter_config, audio, int(sr), filename=Path(audio_file).name)
-        )
-
-    class_names = _whisperseg_report_class_names(segmenter, annotation_tables, prediction_tables)
-    annotated_entries = []
-    syllable_pairs = []
-    for audio_file, annotation_table, prediction_table, (audio, sr) in zip(
-        audio_files,
-        annotation_tables,
-        prediction_tables,
-        loaded_audio,
-        strict=True,
-    ):
-        duration_seconds = len(audio) / float(sr)
-        max_stop_seconds = duration_seconds
-        if not annotation_table.empty:
-            max_stop_seconds = max(max_stop_seconds, float(annotation_table["stop_seconds"].max()))
-        if not prediction_table.empty:
-            max_stop_seconds = max(max_stop_seconds, float(prediction_table["stop_seconds"].max()))
-        frame_count = int(np.ceil(max_stop_seconds * frame_rate_hz))
+def _print_whisperseg_evaluation_report(config, *, segmenter, datamodule, predictions, intervals):
+    if config.split is None:
+        paths, tables = datamodule.annotated_audio_files, datamodule.annotations
+    else:
+        subset = datamodule.subsets[config.split]
+        paths, tables = subset["audio"], subset["annotation_tables"]
+    references = {
+        path.resolve(): _whisperseg_report_annotation_table(table, ignore_class_names=config.ignore_class_names)
+        for path, table in zip(paths, tables, strict=True) if path.resolve() in predictions
+    }
+    classes = _whisperseg_report_class_names(segmenter, list(references.values()), [predictions[p] for p in references])
+    rate = _whisperseg_report_frame_rate_hz(config, segmenter)
+    entries = []
+    for path, reference in references.items():
+        frame = predictions[path]
+        info = datamodule.audio_file_info_by_path[path]
         probabilities = _annotation_table_to_probabilities(
-            prediction_table,
-            class_names=class_names,
-            frame_count=frame_count,
-            frame_rate_hz=frame_rate_hz,
+            frame, class_names=classes, frame_count=int(np.ceil(info["frames"] * rate / info["samplerate"])),
+            frame_rate_hz=rate,
         )
-        annotated_entries.append((Path(audio_file), annotation_table, probabilities))
-        syllable_pairs.append(
-            (
-                prediction_results.load_reference_syllables(annotation_file=annotation_table, class_names=class_names),
-                prediction_results.load_reference_syllables(annotation_file=prediction_table, class_names=class_names),
-            )
-        )
-
-    dense_matrix, dense_report = prediction_results.classification_summary_from_files(
-        annotated_entries=annotated_entries,
-        class_names=class_names,
-        frame_rate_hz=frame_rate_hz,
+        entries.append((path, reference, probabilities, frame))
+    report = prediction_results.evaluate_tables(
+        entries, classes, rate, config.syllable_tolerance_ms / 1000, intervals=intervals, file_count=len(predictions)
     )
-    syllable_matrix, syllable_report, syllable_wer = prediction_results.syllable_classification_summary_from_syllable_pairs(
-        syllable_pairs=syllable_pairs,
-        class_names=class_names,
-        tolerance_seconds=float(config.syllable_tolerance_ms) / 1000.0,
-    )
-    summary = {"evaluated_file_count": len(annotated_entries), "skipped_file_count": 0}
-    return dense_matrix, dense_report, syllable_matrix, syllable_report, syllable_wer, summary, class_names
-
-
-def _print_whisperseg_evaluation_report(
-    config: Config,
-    *,
-    checkpoint_path: str,
-    datamodule: AudioDirDataModule,
-    split: str | None,
-) -> dict[str, int]:
-    dense_matrix, dense_report, syllable_matrix, syllable_report, syllable_wer, summary, class_names = (
-        _whisperseg_evaluation_components(
-            config,
-            checkpoint_path=checkpoint_path,
-            datamodule=datamodule,
-            split=split,
-        )
-    )
-    prediction_results.print_evaluation_report(
-        PredictionEvaluation(
-            summary=summary,
-            class_names=class_names,
-            dense_matrix=dense_matrix,
-            dense_report=dense_report,
-            syllable_matrix=syllable_matrix,
-            syllable_report=syllable_report,
-            syllable_wer=syllable_wer,
-        )
-    )
-    return summary
+    prediction_results.print_evaluation_report(report)
+    return report.summary
 
 
 def _train_whisperseg(
@@ -665,14 +579,10 @@ def _train_whisperseg(
 
     _seed_if_requested(config, verbose=verbose)
     data_dir = resolve_training_data_dir(config.data_dir)
-    report_datamodule = _build_whisperseg_report_datamodule(config, data_dir) if verbose else None
-    if verbose:
-        _log_datamodule_split_stats(report_datamodule)
-        print("Data prepared.")
-
     training_started_at = _training_start_timestamp()
     if verbose:
         print("Training starts.")
+    metadata = _whisperseg_checkpoint_metadata(config=config, timestamp=training_started_at)
     checkpoint_path = train_whisperseg(
         model_folder=config.output_dir,
         train_dataset_folder=data_dir,
@@ -716,17 +626,14 @@ def _train_whisperseg(
         emit_epoch_logs=emit_epoch_logs and verbose,
         verbose=verbose,
         checkpoint_filename=_checkpoint_filename(config.checkpoint_prefix, training_started_at),
-        checkpoint_metadata=_whisperseg_checkpoint_metadata(config=config, timestamp=training_started_at),
+        checkpoint_metadata=metadata,
     )
     if verbose:
         print(f"Training ended: checkpoint={checkpoint_path}")
-    if verbose and report_datamodule is not None and report_datamodule.has_test:
-        print("Evaluating.")
-        _print_whisperseg_evaluation_report(
-            config,
-            checkpoint_path=str(checkpoint_path),
-            datamodule=report_datamodule,
-            split="test",
+    if verbose and metadata["splits"]["test"] and not (stop_event and stop_event.is_set()):
+        _predict_whisperseg(
+            config.copy(mode="predict", checkpoint=str(checkpoint_path), output_dir="", evaluate=True, split="test"),
+            audio=None, samplerate=None, verbose=True, stop_event=stop_event, splits=metadata["splits"],
         )
     return str(checkpoint_path)
 
@@ -738,6 +645,7 @@ def _predict_whisperseg(
     samplerate: int | None,
     verbose: bool,
     stop_event: threading.Event | None = None,
+    splits=None,
 ) -> list[str] | pd.DataFrame:
     """Run WhisperSeg on recordings or in-memory audio and return DAS annotations."""
     if not config.checkpoint:
@@ -771,7 +679,20 @@ def _predict_whisperseg(
     source_samplerates = []
     if verbose:
         print(f"Finding audio in {config.data_dir}.", flush=True)
-    audio_paths = _pending_prediction_audio_paths(config, _whisper_audio_paths_for_config(config))
+    intervals = {}
+    if config.evaluate:
+        if config.split and splits is None and Path(config.checkpoint).is_file():
+            splits = _load_checkpoint_metadata(config.checkpoint).get("splits")
+        report_datamodule = _build_whisperseg_report_datamodule(
+            config, resolve_training_data_dir(config.data_dir), splits=splits
+        )
+        intervals = report_datamodule.reviewed_intervals(config.split)
+        paths = report_datamodule.subsets[config.split]["audio"] if config.split else report_datamodule.all_audio_files
+        audio_paths = _pending_prediction_audio_paths(config, paths, report_datamodule.reference_paths)
+        if not intervals or (audio_paths and not any(path.resolve() in intervals for path in audio_paths)):
+            raise ValueError("Evaluation requires at least one annotated audio file.")
+    else:
+        audio_paths = _pending_prediction_audio_paths(config, _whisper_audio_paths_for_config(config))
     if verbose:
         if not audio_paths:
             print("Skipping audio with existing annotations.", flush=True)
@@ -797,7 +718,17 @@ def _predict_whisperseg(
         source_samplerates.append(int(sr))
         if verbose and len(audio_paths) == 1:
             print(f"Predicting {audio_path.name}.", flush=True)
-        frame = _whisper_segment_audio(segmenter, config, audio_data, int(sr), filename=audio_path.name, verbose=verbose)
+        if config.evaluate and config.split:
+            # Never give the model the adjacent training audio when testing a held-out interval.
+            parts = []
+            for start, stop in intervals[audio_path.resolve()]:
+                clip = audio_data[round(start * sr):round(stop * sr)]
+                part = _whisper_segment_audio(segmenter, config, clip, int(sr), filename=audio_path.name, verbose=verbose)
+                part[["start_seconds", "stop_seconds"]] += start
+                parts.append(_annotations_clipped_to_intervals(part, [(start, stop)]))
+            frame = pd.concat(parts, ignore_index=True)
+        else:
+            frame = _whisper_segment_audio(segmenter, config, audio_data, int(sr), filename=audio_path.name, verbose=verbose)
         frames.append(frame)
         if write_outputs:
             output_path = prediction_results.prediction_output_path(
@@ -828,14 +759,11 @@ def _predict_whisperseg(
     if verbose:
         log_model_samplerate = model_samplerate or (source_samplerates[0] if source_samplerates else 0)
         _log_prediction_samplerates(source_samplerates, log_model_samplerate)
-        if config.evaluate and not bool(stop_event is not None and stop_event.is_set()):
+        if config.evaluate and frames and not (stop_event and stop_event.is_set()):
             print("Evaluating.", flush=True)
-            report_datamodule = _build_whisperseg_report_datamodule(config, resolve_training_data_dir(config.data_dir))
             _print_whisperseg_evaluation_report(
-                config,
-                checkpoint_path=str(config.checkpoint),
-                datamodule=report_datamodule,
-                split=config.split,
+                config, segmenter=segmenter, datamodule=report_datamodule, intervals=intervals,
+                predictions={path.resolve(): frame for path, frame in zip(audio_paths, frames, strict=True)},
             )
         else:
             _print_prediction_summary(frames)
@@ -930,16 +858,6 @@ def _load_checkpoint_metadata(source: str) -> dict[str, object]:
     return metadata if isinstance(metadata, dict) else {}
 
 
-def _infer_samplerate_for_config(data_dir: str, config: Config) -> int:
-    if config.target_samplerate_hz is not None:
-        return int(round(config.target_samplerate_hz))
-    return _infer_samplerate(
-        data_dir,
-        audio_dataset=config.audio_dataset,
-        data_samplerate_hz=config.data_samplerate_hz,
-    )
-
-
 def _build_train_datamodule(
     config: Config,
 ) -> tuple[AudioDirDataModule | TrainingStoreDataModule, float, bool]:
@@ -964,8 +882,10 @@ def _build_train_datamodule(
         )
         return datamodule, samplerate, False
 
-    samplerate = _infer_samplerate_for_config(data_dir, config)
+    index = scan_recordings(data_dir, audio_dataset=config.audio_dataset, data_samplerate_hz=config.data_samplerate_hz)
+    samplerate = int(round(config.target_samplerate_hz)) if config.target_samplerate_hz else _infer_samplerate(index[0])
     datamodule = AudioDirDataModule(
+        recording_index=index,
         data_dir=data_dir,
         batch_size=int(config.batch_size),
         num_time_steps=int(config.num_time_steps),
@@ -1179,6 +1099,11 @@ def _train_supervised(
     training_started_at = _training_start_timestamp()
     runtime = _training_runtime(config, datamodule)
 
+    metadata = _predict_checkpoint_metadata(
+        config=config, num_time_steps=runtime.num_time_steps, chunk_stride=runtime.chunk_stride, timestamp=training_started_at
+    )
+    if not isinstance(datamodule, TrainingStoreDataModule):
+        metadata["splits"] = datamodule.split_manifest()
     model = DASModel(
         **config.model_kwargs(
             num_classes=datamodule.num_classes,
@@ -1190,12 +1115,7 @@ def _train_supervised(
             chunk_stride=runtime.chunk_stride,
         ),
         reduce_lr_monitor="val_loss" if datamodule.has_val else "train_loss",
-        checkpoint_metadata=_predict_checkpoint_metadata(
-            config=config,
-            num_time_steps=runtime.num_time_steps,
-            chunk_stride=runtime.chunk_stride,
-            timestamp=training_started_at,
-        ),
+        checkpoint_metadata=metadata,
     )
 
     output_dir = Path(config.output_dir)
@@ -1251,10 +1171,17 @@ def _train_supervised(
         print(f"Training ended: checkpoint={checkpoint_path}")
     if isinstance(datamodule, TrainingStoreDataModule) and datamodule.has_test:
         trainer.test(model, ckpt_path=checkpoint_path, dataloaders=datamodule.test_dataloader(), verbose=verbose)
-    elif auto_evaluate:
+    elif auto_evaluate and not (stop_event and stop_event.is_set()):
         if verbose:
             print("Evaluating.")
-        evaluate(config.copy(mode="predict", checkpoint=checkpoint_path, evaluate=True, split="test"), verbose=verbose)
+        evaluation = config.copy(mode="predict", checkpoint=checkpoint_path, evaluate=True, split="test")
+        best_model, saved = _load_predict_model(checkpoint_path, config=evaluation)
+        report = prediction_results.evaluate_supervised_predictions(
+            model=best_model, dataloader=_load_stage_dataloader(datamodule, "test"),
+            device=trainer.strategy.root_device, context=_prediction_result_context(evaluation, saved),
+        )
+        if verbose:
+            prediction_results.print_evaluation_report(report)
     return checkpoint_path
 
 
@@ -1278,6 +1205,7 @@ def _build_inference_datamodule(*, data_dir: str, config: Config, runtime: Predi
         audio_dataset=config.audio_dataset,
         data_samplerate_hz=config.data_samplerate_hz,
         split_seed=config.seed,
+        saved_splits=_evaluation_splits(config, runtime.splits),
     )
 
 
@@ -1313,9 +1241,9 @@ def _prepare_inference(config: Config, *, verbose: bool = False) -> InferenceRun
     )
 
 
-def _load_stage_dataloader(datamodule, stage: SplitName | str, *, shuffle: bool | None = None):
-    if shuffle is not None and hasattr(datamodule, "_dataloader"):
-        loader = datamodule._dataloader(stage, shuffle=shuffle)
+def _load_stage_dataloader(datamodule, stage: SplitName | str):
+    if stage == "train":
+        loader = datamodule._dataloader(stage, shuffle=False)
     else:
         loader = getattr(datamodule, f"{stage}_dataloader")()
     empty_messages = {
@@ -1403,15 +1331,23 @@ def predict(
     stage = config.split if (config.evaluate and config.split is not None) else "predict"
     all_audio_files = getattr(inference.datamodule, "all_audio_files", None)
     if stage == "predict" and all_audio_files is not None:
-        inference.datamodule.all_audio_files = _pending_prediction_audio_paths(config, all_audio_files)
+        inference.datamodule.all_audio_files = _pending_prediction_audio_paths(
+            config, all_audio_files, getattr(inference.datamodule, "reference_paths", ())
+        )
         if not inference.datamodule.all_audio_files:
             if verbose and all_audio_files:
                 print("Skipping audio with existing annotations.", flush=True)
             return []
+        if config.evaluate:
+            reviewed = inference.datamodule.reviewed_intervals(None)
+            if not any(path.resolve() in reviewed for path in inference.datamodule.all_audio_files):
+                raise ValueError("Evaluation requires at least one annotated audio file.")
     if verbose:
         print("Preparing audio chunks.", flush=True)
     loader = _load_stage_dataloader(inference.datamodule, stage)
-    if stop_event is not None and len(getattr(loader.dataset, "audio_files", [])) > 1:
+    if stage != "predict":
+        _pending_prediction_audio_paths(config, loader.dataset.audio_files, inference.datamodule.reference_paths)
+    if stage == "predict" and not config.evaluate and stop_event is not None and len(loader.dataset.audio_files) > 1:
         return _predict_files_until_stopped(
             config,
             inference=inference,
@@ -1424,6 +1360,8 @@ def predict(
         print(f"Predicting on {inference.device}.", flush=True)
 
     predictions = inference.trainer.predict(inference.model, dataloaders=loader)
+    if stop_event is not None and stop_event.is_set():
+        return []
     if verbose:
         print("Writing annotations." if config.output_dir != "" else "Preparing annotations.", flush=True)
     context = inference.context
@@ -1434,20 +1372,8 @@ def predict(
         context=context,
         verbose=verbose,
     )
-    if not config.evaluate:
-        if verbose:
-            if prediction_annotations is not None:
-                _print_prediction_summary(prediction_annotations)
-        return prediction_result
-
-    if verbose:
-        print("Evaluating.")
-        _print_prediction_evaluation(
-            dataset=loader.dataset,
-            predictions=predictions,
-            context=context,
-            written_file_count=len(prediction_result) if config.output_dir != "" else 0,
-        )
+    if verbose and not config.evaluate:
+        _print_prediction_summary(prediction_annotations)
     return prediction_result
 
 
@@ -1460,7 +1386,20 @@ def _prediction_outputs(
     verbose: bool,
 ) -> tuple[list[str] | list[pd.DataFrame], list[pd.DataFrame] | None]:
     annotations = None
-    if config.output_dir == "" or (verbose and not config.evaluate):
+    if config.evaluate and verbose:
+        print("Evaluating.")
+        probabilities = prediction_results._stitch_chunk_probabilities_by_file(
+            dataset, prediction_results._prediction_batches_to_chunk_probabilities(predictions),
+            trim_chunk_frames=context.legacy_data_padding,
+        )
+        annotations = prediction_results.prediction_annotations(
+            dataset=dataset, file_probabilities=probabilities, context=context
+        )
+        report = prediction_results.evaluate_file_predictions(
+            dataset=dataset, file_probabilities=probabilities, annotations=annotations, context=context
+        )
+        prediction_results.print_evaluation_report(report)
+    elif config.output_dir == "" or verbose:
         annotations = prediction_results.prediction_annotations(
             dataset=dataset,
             predictions=predictions,
@@ -1470,7 +1409,7 @@ def _prediction_outputs(
         return annotations or [], annotations
     return (
         prediction_results.write_prediction_outputs(
-            output_dir=Path(config.output_dir) if config.output_dir else None,
+            output_dir=Path(config.output_dir).expanduser() if config.output_dir else None,
             dataset=dataset,
             predictions=predictions,
             context=context,
@@ -1482,39 +1421,30 @@ def _prediction_outputs(
     )
 
 
-def _pending_prediction_audio_paths(config: Config, audio_paths) -> list[Path]:
+def _pending_prediction_audio_paths(config: Config, audio_paths, reference_paths=()) -> list[Path]:
     paths = [Path(path) for path in audio_paths]
-    if config.existing_annotations != "skip" or config.output_dir == "":
+    if config.output_dir == "":
         return paths
     output_dir = Path(config.output_dir).expanduser() if config.output_dir else None
-    return [
-        path
-        for path in paths
-        if not prediction_results.prediction_output_path(
-            path,
-            output_dir=output_dir,
-            output_suffix=str(config.output_suffix),
-        ).exists()
-    ]
-
-
-def _print_prediction_evaluation(*, dataset, predictions, context: PredictionResultContext, written_file_count: int) -> None:
-    report = prediction_results.evaluate_file_predictions(
-        dataset=dataset,
-        predictions=predictions,
-        context=context,
-    )
-    prediction_results.print_evaluation_report(
-        PredictionEvaluation(
-            summary={**report.summary, "written_file_count": written_file_count},
-            class_names=report.class_names,
-            dense_matrix=report.dense_matrix,
-            dense_report=report.dense_report,
-            syllable_matrix=report.syllable_matrix,
-            syllable_report=report.syllable_report,
-            syllable_wer=report.syllable_wer,
+    protected = {path.resolve() for path in paths}
+    if config.evaluate:
+        protected.update(reference_paths)
+    destinations = set()
+    pending = []
+    for path in paths:
+        output = prediction_results.prediction_output_path(
+            path, output_dir=output_dir, output_suffix=str(config.output_suffix)
         )
-    )
+        key = output.resolve()
+        if key in destinations:
+            raise ValueError(f"Multiple recordings would write to {output}. Use unique recording names.")
+        destinations.add(key)
+        if config.existing_annotations == "skip" and output.exists():
+            continue
+        if key in protected:
+            raise ValueError(f"Prediction would overwrite an input or reference file: {output}. Choose a separate output directory.")
+        pending.append(path)
+    return pending
 
 
 def _predict_files_until_stopped(
@@ -1548,14 +1478,6 @@ def _predict_files_until_stopped(
         )
         outputs.extend(file_outputs)
         summary_annotations.extend(annotations or [])
-        if config.evaluate and verbose:
-            print(f"Evaluating {Path(audio_file).name}.")
-            _print_prediction_evaluation(
-                dataset=loader.dataset,
-                predictions=predictions,
-                context=inference.context,
-                written_file_count=len(file_outputs) if config.output_dir != "" else 0,
-            )
     if verbose and not config.evaluate:
         _print_prediction_summary(summary_annotations)
     return outputs
@@ -1629,42 +1551,23 @@ def _trainer_devices(num_devices: int | None) -> str | int:
 
 
 def _resolve_postprocessing_config(config: Config, runtime: PredictRuntime) -> tuple[float, float, float, float | None, str]:
-    defaults = Config(mode="predict", output_dir="")
-    use_runtime_fill_gap = runtime.fill_gap_ms is not None and float(config.fill_gap_ms) == float(defaults.fill_gap_ms)
-    use_runtime_min_syllable = runtime.min_syllable_ms is not None and float(config.min_syllable_ms) == float(
-        defaults.min_syllable_ms
-    )
-    use_runtime_event_dist_min = runtime.event_dist_min_ms is not None and float(config.event_dist_min_ms) == float(
-        defaults.event_dist_min_ms
-    )
-    use_runtime_event_dist_max = (
-        runtime.event_dist_max_ms is not None and config.event_dist_max_ms == defaults.event_dist_max_ms
-    )
-    fill_gap_ms = float(runtime.fill_gap_ms) if use_runtime_fill_gap else float(config.fill_gap_ms)
-    min_syllable_ms = float(runtime.min_syllable_ms) if use_runtime_min_syllable else float(config.min_syllable_ms)
-    event_dist_min_ms = float(runtime.event_dist_min_ms) if use_runtime_event_dist_min else float(config.event_dist_min_ms)
-    event_dist_max_ms = float(runtime.event_dist_max_ms) if use_runtime_event_dist_max else config.event_dist_max_ms
-    syllable_postprocessor = (
-        str(runtime.syllable_postprocessor)
-        if runtime.syllable_postprocessor is not None
-        and str(config.syllable_postprocessor) == str(defaults.syllable_postprocessor)
-        and use_runtime_fill_gap
-        and use_runtime_min_syllable
-        else str(config.syllable_postprocessor)
-    )
-    return fill_gap_ms, min_syllable_ms, event_dist_min_ms, event_dist_max_ms, syllable_postprocessor
+    return tuple(_prediction_setting(config, runtime, name) for name in (
+        "fill_gap_ms", "min_syllable_ms", "event_dist_min_ms", "event_dist_max_ms", "syllable_postprocessor"
+    ))
+
+
+def _prediction_setting(config, runtime, name):
+    saved = getattr(runtime, name)
+    return saved if name in config._default_fields and saved is not None else getattr(config, name)
 
 
 def _prediction_result_context(config: Config, runtime: PredictRuntime) -> PredictionResultContext:
     fill_gap_ms, min_syllable_ms, event_dist_min_ms, event_dist_max_ms, postprocessor = _resolve_postprocessing_config(
         config, runtime
     )
-    defaults = Config(mode="predict")
 
     def threshold(name: str) -> float:
-        value = getattr(config, name)
-        checkpoint_value = getattr(runtime, name)
-        return float(checkpoint_value if checkpoint_value is not None and value == getattr(defaults, name) else value)
+        return float(_prediction_setting(config, runtime, name))
 
     return PredictionResultContext(
         class_names=list(runtime.class_names),
@@ -1740,22 +1643,11 @@ def _load_predict_model(source: str, *, config: Config) -> tuple[object, Predict
             None if predict_metadata.get("syllable_postprocessor") is None else str(predict_metadata["syllable_postprocessor"])
         ),
         legacy_data_padding=int(predict_metadata.get("legacy_data_padding", 0) or 0),
+        splits=checkpoint_metadata.get("splits"),
     )
 
 
-def _infer_samplerate(
-    data_dir: str,
-    *,
-    audio_dataset: str | None = None,
-    data_samplerate_hz: float | None = None,
-) -> int:
-    samplerates = []
-    for path in iter_audio_candidate_paths(data_dir):
-        try:
-            info = audio_file_info(path, audio_dataset=audio_dataset, data_samplerate_hz=data_samplerate_hz)
-        except Exception:
-            continue
-        samplerates.append(int(info["samplerate"]))
-    if not samplerates:
-        raise ValueError(f"No readable audio files found in '{data_dir}'.")
-    return int(round(float(np.median(samplerates))))
+def _infer_samplerate(recordings) -> int:
+    if not recordings:
+        raise ValueError("No readable audio files found.")
+    return int(round(float(np.median([info["samplerate"] for info in recordings.values()]))))

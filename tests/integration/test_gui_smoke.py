@@ -147,6 +147,10 @@ def test_train_and_predict_from_buttons_with_real_processes(qtbot, monkeypatch, 
 
     checkpoints = list((output_dir / "checkpoints").glob("*.ckpt"))
     assert checkpoints
+    from das.api import _load_checkpoint_metadata
+
+    splits = _load_checkpoint_metadata(str(checkpoints[0]))["splits"]
+    assert splits["test"] and set(splits["test"]).isdisjoint(splits["train"])
     assert "Training finished. Checkpoint:" in window.log_output.toPlainText()
 
     window = gui.DASConformerWindow(
@@ -189,6 +193,8 @@ def test_loaded_audio_connects_prediction_dialog_to_annotations(qtbot, monkeypat
     sf.write(audio_path, audio, 8_000)
     parent = MainWindow.from_file(filename=str(audio_path), skip_dialog=True, is_das=True)
     qtbot.addWidget(parent)
+    from qtpy.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: QMessageBox.Discard)
     errors = []
     monkeypatch.setattr(gui.DASConformerWindow, "_show_error", lambda self, title, message: errors.append((title, message)))
     rows = pd.DataFrame([{"name": "song", "start_seconds": 0.01, "stop_seconds": 0.02}])

@@ -26,7 +26,7 @@ from .datautils import (
     read_label,
     resolve_training_data_dir,
 )
-from ..data.audio_dir import _normalize_include_labels, _validate_include_labels
+from ..data.audio_dir import _normalize_include_labels, _validate_include_labels, recording_key
 from ..progress import TrainingLogProgress
 from .model import _model_from_payload, _torch_load, checkpoint_payload, load_model
 
@@ -363,8 +363,10 @@ def train(
     if not resuming and linear_lr_schedule and reduce_lr:
         raise ValueError("WhisperSeg training supports either linear_lr_schedule or reduce_lr, not both.")
 
-    if options["seed"] is not None:
-        pl.seed_everything(options["seed"], workers=True)
+    if options["seed"] is None:
+        # Keep unseeded runs random, but allow a resumed run to recover the same split.
+        options["seed"] = int.from_bytes(os.urandom(4))
+    pl.seed_everything(options["seed"], workers=True)
 
     os.makedirs(model_folder, exist_ok=True)
 
@@ -379,15 +381,9 @@ def train(
             decoder_dropout=decoder_dropout,
         )
     train_dataset_folder = resolve_training_data_dir(train_dataset_folder)
-    try:
-        audio_path_list_train, label_path_list_train = get_audio_and_label_paths(
-            train_dataset_folder,
-            audio_dataset=options["audio_dataset"],
-            data_samplerate_hz=options["data_samplerate_hz"],
-        )
-    except TypeError:
-        # Some tests monkeypatch get_audio_and_label_paths with the historical one-argument signature.
-        audio_path_list_train, label_path_list_train = get_audio_and_label_paths(train_dataset_folder)
+    audio_path_list_train, label_path_list_train = get_audio_and_label_paths(
+        train_dataset_folder, audio_dataset=options["audio_dataset"], data_samplerate_hz=options["data_samplerate_hz"]
+    )
     if not audio_path_list_train:
         raise ValueError(f"No paired readable audio and .json/.csv label files found in {train_dataset_folder}.")
     include_labels = _normalize_include_labels(options["include_labels"])
@@ -421,7 +417,8 @@ def train(
     )
     model.config.cluster_codebook = cluster_codebook
 
-    train_records, val_records, _test_records = build_vocalseg_clip_records(
+    splits = {}
+    train_records, val_records, _ = build_vocalseg_clip_records(
         audio_path_list_train,
         label_path_list_train,
         cluster_codebook=cluster_codebook,
@@ -431,9 +428,24 @@ def train(
         total_spec_columns=total_spec_columns,
         validation_fraction=options["validation_fraction"],
         test_fraction=options["test_fraction"],
+        split_manifest=splits,
         audio_dataset=options["audio_dataset"],
         data_samplerate_hz=options["data_samplerate_hz"],
     )
+
+    if checkpoint_metadata is None:
+        checkpoint_metadata = {}
+    for name, files in splits.items():
+        splits[name] = {recording_key(path, train_dataset_folder): ranges for path, ranges in files.items()}
+    if resuming:
+        if lightning_module.checkpoint_metadata.get("splits", splits) != splits:
+            raise ValueError("The training recordings or split differ from the checkpoint. Restore the original dataset.")
+        lightning_module.checkpoint_metadata["splits"] = splits
+    checkpoint_metadata["splits"] = splits
+    if verbose:
+        for name, files in splits.items():
+            duration = sum((b - a) / rate for ranges in files.values() for a, b, rate in ranges)
+            print(f"{name}: {len(files)} recordings, {duration / 60:.2f} min")
 
     val_dataloader = None
     if options["validation_fraction"] > 0 and val_records:

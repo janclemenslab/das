@@ -14,7 +14,8 @@ from ..data.audio_dir import (
     _ANNOTATION_BOUNDARY_NAMES,
     _ANNOTATION_END_NAME,
     _ANNOTATION_START_NAME,
-    _READABLE_AUDIO_ALLOW_PATTERNS,
+    _paired_annotation_files,
+    _whisper_normalize_audio_array,
     _read_resampled_audio_chunk,
     _resampled_sample_count,
     _normalize_include_labels,
@@ -23,29 +24,6 @@ from ..data.audio_dir import (
     open_audio_file,
 )
 from .utils import RATIO_DECODING_TIME_STEP_TO_SPEC_TIME_STEP
-
-TRAIN_DATASET_ALLOW_PATTERNS = [
-    *_READABLE_AUDIO_ALLOW_PATTERNS,
-    "*.json",
-    "*.JSON",
-    "*.csv",
-    "*.CSV",
-]
-TRAIN_DATASET_IGNORE_PATTERNS = [
-    ".ipynb_checkpoints/*",
-    "**/.ipynb_checkpoints/*",
-]
-
-
-def _whisperseg_mono_audio(audio) -> np.ndarray:
-    array = np.asarray(audio, dtype=np.float32)
-    if array.ndim == 1:
-        return array
-    if array.ndim != 2:
-        raise ValueError(f"Expected audio with 1 or 2 dimensions, got shape {array.shape}.")
-    if array.shape[0] <= 32 < array.shape[1]:
-        array = array.T
-    return np.mean(array, axis=1).astype(np.float32)
 
 
 def _filter_label_rows(label, keep):
@@ -167,24 +145,10 @@ def get_audio_and_label_paths(folder, *, audio_dataset=None, data_samplerate_hz=
     audio_paths = []
     label_paths = []
     for wav_path in audio_list:
-        label_path = next(
-            (
-                path
-                for path in (
-                    wav_path.with_suffix(".json"),
-                    wav_path.with_suffix(".JSON"),
-                    wav_path.with_suffix(".csv"),
-                    wav_path.with_suffix(".CSV"),
-                    wav_path.parent / f"{wav_path.stem}_annotations.csv",
-                    wav_path.parent / f"{wav_path.stem}_annotations.CSV",
-                )
-                if path.exists()
-            ),
-            None,
-        )
-        if label_path is not None:
+        labels = _paired_annotation_files(wav_path)
+        if labels:
             audio_paths.append(str(wav_path))
-            label_paths.append(str(label_path))
+            label_paths.append(str(labels[0]))
 
     return audio_paths, label_paths
 
@@ -567,6 +531,7 @@ def build_vocalseg_clip_records(
     test_fraction: float = 0.0,
     audio_dataset=None,
     data_samplerate_hz=None,
+    split_manifest=None,
 ):
     interval_records = build_vocalseg_interval_records(
         audio_path_list,
@@ -583,6 +548,13 @@ def build_vocalseg_clip_records(
         validation_fraction,
         test_fraction,
     )
+    if split_manifest is not None:
+        for name, records in (("train", train_records), ("val", val_records), ("test", test_records)):
+            files = split_manifest[name] = {}
+            for record in records:
+                files.setdefault(record.audio_path, []).append([
+                    int(record.interval_start_sample), int(record.interval_stop_sample), int(record.input_samplerate)
+                ])
     return (
         slice_vocalseg_interval_records(train_records, total_spec_columns),
         slice_vocalseg_interval_records(val_records, total_spec_columns),
@@ -659,7 +631,7 @@ class VocalSegDataset(Dataset):
                 )
             finally:
                 audio_file.close()
-            parts.append(_whisperseg_mono_audio(chunk))
+            parts.append(_whisper_normalize_audio_array(chunk))
 
         audio = np.concatenate(parts) if parts else np.zeros((0,), dtype=np.float32)
         if len(audio) > int(record.audio_num_samples):

@@ -93,8 +93,9 @@ def test_run_button_worker_lifecycle(make_window, qtbot, monkeypatch, command, o
         assert widget.cancel_button.isEnabled()
         worker = calls[0]
         assert worker.config.mode == command
-        assert worker.run_train_in_process
         assert worker.thread() is not widget.thread()
+        assert not widget.close()
+        assert widget.is_busy()
         request = worker.predict_after_train if command == "train" else vars(worker)
         np.testing.assert_array_equal(request["audio"], np.arange(64, dtype=np.float32))
         assert request["samplerate"] == 1_000

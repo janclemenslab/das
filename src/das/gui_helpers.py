@@ -9,12 +9,9 @@ from typing import Literal
 from .config import Config, format_config_yaml, load_yaml_config_mapping, save_config
 from .data.training_store import training_store_info
 from .data.audio_dir import (
-    _audio_files_from_filepath_annotations,
+    scan_recordings,
     _collect_annotations_for_audio,
     _drop_annotation_boundary_rows,
-    _read_annotation_tables,
-    audio_file_info,
-    iter_audio_candidate_paths,
 )
 
 FRONTEND_OPTIONS = ["raw", "stft", "mel", "conv", "conv_resnet", "whisperseg"]
@@ -372,6 +369,7 @@ class TrainGuiState:
     trainer: TrainerSectionState = field(default_factory=TrainerSectionState)
     prediction: TrainPredictionSectionState = field(default_factory=TrainPredictionSectionState)
     evaluation: EvaluationSectionState = field(default_factory=EvaluationSectionState)
+    base_config: Config | None = None
 
 
 @dataclass
@@ -381,6 +379,7 @@ class PredictGuiState:
     trainer: PredictTrainerSectionState = field(default_factory=PredictTrainerSectionState)
     prediction: PredictionSectionState = field(default_factory=PredictionSectionState)
     whisperseg_decoder: WhisperSegDecoderState = field(default_factory=WhisperSegDecoderState)
+    base_config: Config | None = None
 
 
 def default_train_gui_state() -> TrainGuiState:
@@ -391,7 +390,23 @@ def default_predict_gui_state() -> PredictGuiState:
     return PredictGuiState()
 
 
+def _apply_form_edits(state, to_state, read_form):
+    # Compare like with like: hidden options and values normalized for display
+    # (including an empty in-memory output path) must survive a round trip.
+    edited = read_form(state)
+    base = state.base_config
+    if base is None:
+        return edited
+    original = read_form(to_state(base))
+    changes = {key: value for key, value in edited.to_mapping().items() if value != getattr(original, key)}
+    return base.copy(**changes)
+
+
 def train_gui_state_to_config(state: TrainGuiState) -> Config:
+    return _apply_form_edits(state, train_config_to_gui_state, _train_form_config)
+
+
+def _train_form_config(state: TrainGuiState) -> Config:
     frontend_type = str(state.model_selection.frontend_type)
     encoder_type = str(state.model_selection.encoder_type)
     decoder_type = str(state.model_selection.decoder_type)
@@ -543,6 +558,10 @@ def train_gui_state_to_config(state: TrainGuiState) -> Config:
 
 
 def predict_gui_state_to_config(state: PredictGuiState) -> Config:
+    return _apply_form_edits(state, predict_config_to_gui_state, _predict_form_config)
+
+
+def _predict_form_config(state: PredictGuiState) -> Config:
     return Config(
         mode="predict",
         data_dir=state.paths.data_dir.strip(),
@@ -580,6 +599,7 @@ def train_config_to_gui_state(config: Config) -> TrainGuiState:
     encoder = config.encoder_mapping()
     decoder = config.decoder_mapping()
     state = default_train_gui_state()
+    state.base_config = config.copy(mode="train")
     state.paths.data_dir = str(config.data_dir)
     state.paths.output_dir = str(config.output_dir)
     state.paths.initial_model = "" if config.initial_model == _DEFAULT_CONFIG.initial_model else str(config.initial_model)
@@ -699,6 +719,7 @@ def train_config_to_gui_state(config: Config) -> TrainGuiState:
 
 def predict_config_to_gui_state(config: Config) -> PredictGuiState:
     state = default_predict_gui_state()
+    state.base_config = config.copy(mode="predict")
     state.paths.data_dir = str(config.data_dir)
     state.paths.checkpoint = str(config.checkpoint)
     state.paths.output_dir = "" if config.output_dir is None else str(config.output_dir)
@@ -801,23 +822,9 @@ def describe_dataset_path(data_dir: str) -> dict[str, object]:
     total_duration_seconds = 0.0
     class_counts: Counter[str] = Counter()
     annotation_errors: list[str] = []
-    candidates = iter_audio_candidate_paths(root)
-    annotation_files = [path for path in candidates if path.suffix.lower() in {".csv", ".json"}]
-    annotation_tables = _read_annotation_tables(annotation_files)
-    audio_paths = [*candidates, *_audio_files_from_filepath_annotations(annotation_tables)]
-    seen_audio_paths = set()
+    recordings, annotation_tables = scan_recordings(root)
     annotation_file_sources = set()
-
-    for path in audio_paths:
-        try:
-            audio_path = Path(path).expanduser().resolve()
-            if audio_path in seen_audio_paths:
-                continue
-            info = audio_file_info(path)
-            seen_audio_paths.add(audio_path)
-        except Exception:
-            continue
-
+    for path, info in recordings.items():
         audio_file_count += 1
         total_duration_seconds += float(info["frames"]) / float(info["samplerate"])
 

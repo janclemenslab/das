@@ -29,12 +29,10 @@ def test_classification_summary_builds_confusion_matrix_and_report():
         torch.tensor([3], dtype=torch.long),
     )
 
-    matrix, report = main._classification_summary(
-        model=FakeModel(),
-        dataloader=[batch],
-        class_names=["noise", "song"],
-        device=torch.device("cpu"),
+    probabilities, targets = main._collect_supervised_chunk_outputs(
+        model=FakeModel(), dataloader=[batch], device=torch.device("cpu")
     )
+    matrix, report = main._classification_summary(probabilities, targets, ["noise", "song"])
 
     assert matrix.tolist() == [[1.0, 0.0], [0.5, 0.5]]
     assert "noise" in report
@@ -94,16 +92,10 @@ def test_file_prediction_evaluation_uses_dataset_annotation_tables(tmp_path: Pat
         dtype=np.float32,
     )
 
-    *_summaries, summary = main._classification_summaries_from_file_predictions(
-        dataset=dataset,
-        chunk_probabilities=[probabilities],
-        class_names=["noise", "song"],
-        class_types=["segment", "segment"],
-        frame_rate_hz=100.0,
-        fill_gap_seconds=0.0,
-        min_syllable_seconds=0.0,
-        tolerance_seconds=0.0,
-    )
+    summary = main.evaluate_file_predictions(
+        dataset=dataset, chunk_probabilities=[probabilities],
+        context=main.PredictionResultContext(["noise", "song"], None, 100, 0, 0, 0),
+    ).summary
 
     assert summary == {"evaluated_file_count": 1, "skipped_file_count": 0}
 
@@ -500,16 +492,12 @@ def test_syllable_classification_summary_uses_tolerance_for_matching(tmp_path: P
         def __iter__(self):
             yield self._batch
 
-    matrix, report, wer = main._syllable_classification_summary(
-        model=FakeModel(),
-        dataloader=FakeLoader(dataset, batch),
-        class_names=["noise", "a", "b"],
-        device=torch.device("cpu"),
-        frame_rate_hz=1000.0,
-        fill_gap_seconds=0.0,
-        min_syllable_seconds=0.001,
-        tolerance_seconds=0.010,
+    dataset.annotations_by_audio = {dataset.audio_files[0].resolve(): pd.read_csv(annotation_path)}
+    result = main.evaluate_supervised_predictions(
+        model=FakeModel(), dataloader=FakeLoader(dataset, batch), device=torch.device("cpu"),
+        context=main.PredictionResultContext(["noise", "a", "b"], None, 1000, 0, 0.001, 0.010),
     )
+    matrix, report, wer = result.syllable_matrix, result.syllable_report, result.syllable_wer
 
     assert matrix.shape == (3, 3)
     assert "a" in report

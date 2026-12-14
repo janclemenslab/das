@@ -8,7 +8,7 @@ import sys
 from time import sleep
 
 from . import __version__
-from .api import predict, train
+from . import predict, train
 from .config import Config, builtin_config_help, format_config_yaml, save_config
 
 

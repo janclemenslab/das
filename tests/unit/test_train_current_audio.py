@@ -34,9 +34,8 @@ def test_train_current_audio_source(qtbot, tmp_path, available):
     assert not widget.build_config().split_within_files
 
 
-@pytest.mark.parametrize("in_process", [False, True])
 @pytest.mark.parametrize("fail", [False, True])
-def test_train_worker_stages_current_audio_and_cleans_up(qtbot, monkeypatch, tmp_path, in_process, fail):
+def test_train_worker_stages_current_audio_and_cleans_up(qtbot, monkeypatch, tmp_path, fail):
     audio = np.linspace(-2, 2, 100, dtype=np.float32)
     annotations = pd.DataFrame({
         "name": ["annotation_start", "pulse", "annotation_end"],
@@ -64,7 +63,7 @@ def test_train_worker_stages_current_audio_and_cleans_up(qtbot, monkeypatch, tmp
     })
     worker = gui.JobWorker(
         "train", Config(mode="train", output_dir=str(tmp_path)),
-        audio=audio, samplerate=1_000, annotations=annotations, run_train_in_process=in_process,
+        audio=audio, samplerate=1_000, annotations=annotations,
     )
     payloads = []
     worker.finished.connect(payloads.append)

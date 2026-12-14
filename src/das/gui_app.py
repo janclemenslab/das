@@ -14,7 +14,7 @@ from magicgui.experimental import guiclass
 import numpy as np
 import pandas as pd
 import soundfile
-from qtpy.QtCore import QObject, QThread, QTimer, Signal, Qt
+from qtpy.QtCore import QObject, QSignalBlocker, QThread, QThreadPool, QTimer, Signal, Qt
 from qtpy.QtGui import QFontDatabase, QIcon, QTextCursor
 from qtpy.QtWidgets import (
     QApplication,
@@ -41,6 +41,7 @@ from xarray_behave.gui.style_profile import compact_stylesheet
 
 from .config import (
     BUILTIN_CONFIG_OPTIONS,
+    CHECKPOINT_SETTINGS,
     TRAIN_DATASET_HF_OPTIONS,
 )
 from .whisperseg.catalog import MODEL_OPTIONS
@@ -787,6 +788,8 @@ class TrainPathsWidget(QWidget):
             _set_combo_value(self.data_source_combo, LOCAL_DATA_SOURCE)
         self._sync_data_source()
         self._set_default_output_dir()
+        if not is_hf_dataset:
+            self.data_dir_field.path_selected.emit(path)
 
     def _set_default_output_dir(self, *_args) -> None:
         if self.data_source_combo.currentText() == LOCAL_DATA_SOURCE and self.data_dir and not self.output_dir:
@@ -908,9 +911,23 @@ class CheckableLabelsComboBox(QComboBox):
         self.lineEdit().setText(text)
 
 
+class _LabelScan(QObject):
+    finished = Signal(object, object)
+
+    def run(self, path):
+        try:
+            description = describe_dataset_path(path)
+            labels = list(description.get("classes", []))
+            error = description.get("error")
+        except Exception as exc:
+            labels, error = [], str(exc)
+        self.finished.emit(labels, error)
+
+
 class IncludeLabelsWidget(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self._scan = None
         self.available_labels: list[str] = []
         self._explicit_selection = False
         self.label = QLabel("Include labels")
@@ -930,6 +947,7 @@ class IncludeLabelsWidget(QWidget):
         self._explicit_selection = True
 
     def set_labels(self, labels: list[str], selected_labels: list[str] | None = None) -> None:
+        self._scan = None
         labels = [label for label in labels if label != "noise"]
         self.available_labels = list(dict.fromkeys(labels))
         if selected_labels is not None:
@@ -947,14 +965,19 @@ class IncludeLabelsWidget(QWidget):
         self.combo.set_items(display_labels, selected)
 
     def load_from_data_dir(self, data_dir: str, selected_labels: list[str] | None = None) -> None:
-        labels: list[str] = []
-        try:
-            description = describe_dataset_path(data_dir)
-            if description.get("status") == "ok":
-                labels = [str(label) for label in description.get("classes", []) if str(label) != "noise"]
-        except Exception:
-            labels = []
-        self.set_labels(labels, selected_labels=selected_labels)
+        # Keep explicit config selections while a new folder is being scanned.
+        self.set_labels([], selected_labels=selected_labels or [])
+        if not data_dir or not Path(data_dir).expanduser().exists():
+            return
+        scan = self._scan = _LabelScan()
+        scan.finished.connect(self._labels_ready)
+        QThreadPool.globalInstance().start(lambda: scan.run(data_dir))
+
+    def _labels_ready(self, labels, error):
+        if self._scan is None or self.sender() is not self._scan:
+            return
+        self.set_labels(labels, selected_labels=self.include_labels())
+        self.combo.setToolTip(error or _config_help("include_labels"))
 
     def include_labels(self) -> list[str]:
         selected = self.combo.checked_items()
@@ -1681,6 +1704,9 @@ class TrainCommandWidget(QWidget):
     ):
         super().__init__(parent)
         self.current_annotations_provider = current_annotations_provider
+        self._label_path = None
+        self._loading_paths = False
+        self._base_config = None
         self.paths_form = TrainPathsWidget(current_audio_available=current_audio_available)
         self.data_form = DataSectionForm()
         self.include_labels_widget = IncludeLabelsWidget()
@@ -1726,7 +1752,8 @@ class TrainCommandWidget(QWidget):
         _hide_magicgui_field(self.trainer_form.gui.num_devices)
         _set_placeholder(self.trainer_form.gui.max_num_steps_per_epoch, "full epoch")
         for signal in (
-            self.paths_form.data_dir_field.line_edit.textChanged,
+            self.paths_form.data_dir_field.line_edit.editingFinished,
+            self.paths_form.data_dir_field.path_selected,
             self.paths_form.hf_dataset_combo.currentTextChanged,
             self.paths_form.data_source_combo.currentTextChanged,
         ):
@@ -1829,15 +1856,19 @@ class TrainCommandWidget(QWidget):
         self.model_section._sync_stacks()
 
     def _refresh_include_labels(self, *_args, selected_labels: list[str] | None = None) -> None:
-        if self.current_annotations_provider is not None:
+        if self._loading_paths:
+            return
+        if self.paths_form.uses_current_audio() and self.current_annotations_provider is not None:
+            self._label_path = None
             annotations = _drop_annotation_boundary_rows(self.current_annotations_provider())
             labels = [] if annotations.empty else sorted(annotations["name"].dropna().astype(str).unique())
-            self.include_labels_widget.set_labels(labels, selected_labels=selected_labels)
+            self.include_labels_widget.set_labels(labels, selected_labels=selected_labels or [])
             return
-        self.include_labels_widget.load_from_data_dir(
-            self.paths_form.data_dir,
-            selected_labels=selected_labels,
-        )
+        path = self.paths_form.data_dir
+        if selected_labels is None and path == self._label_path and self.include_labels_widget._scan is not None:
+            return
+        self._label_path = path
+        self.include_labels_widget.load_from_data_dir(path, selected_labels=selected_labels)
 
     def _refresh_predict_after_train_defaults(self, *_args) -> None:
         self.prediction_form.set_file_or_folder_default(self.paths_form.data_dir)
@@ -1853,6 +1884,7 @@ class TrainCommandWidget(QWidget):
             data_state.split_within_files = True
         paths_state.initial_model = self.model_section.initial_model
         return TrainGuiState(
+            base_config=self._base_config,
             paths=paths_state,
             data=data_state,
             model_selection=self.model_section.selection_state(),
@@ -1882,9 +1914,14 @@ class TrainCommandWidget(QWidget):
             state.model_selection.decoder_type,
         }:
             model_class = "whisperseg"
+        self._base_config = state.base_config
         self._set_model_class_value(model_class)
         self.model_section.load_state(state)
-        _assign_to_form(self.paths_form, state.paths)
+        self._loading_paths = True
+        try:
+            _assign_to_form(self.paths_form, state.paths)
+        finally:
+            self._loading_paths = False
         _assign_to_form(self.data_form, state.data)
         self._refresh_include_labels(selected_labels=state.data.include_labels)
         _assign_to_form(self.trainer_form, state.trainer)
@@ -1908,6 +1945,7 @@ class PredictCommandWidget(QWidget):
             self.source_combo.addItem("Current audio")
         self.source_combo.addItem("File or folder")
         self.current_audio_widget = CurrentAudioWidget()
+        self._base_config = None
         self.paths_form = PredictPathsWidget()
         self.data_form = PredictDataSectionForm()
         self.trainer_form = PredictTrainerSectionForm()
@@ -2023,12 +2061,18 @@ class PredictCommandWidget(QWidget):
         self._sync_prediction_source()
         self._sync_model_class()
 
-    def _apply_checkpoint_defaults(self, *_args) -> None:
+    def _apply_checkpoint_defaults(self, *_args, loading=False) -> None:
         try:
             predict_metadata = _checkpoint_predict_metadata(self.paths_form.checkpoint)
         except Exception:
             logging.debug("Failed to load predict defaults from checkpoint.", exc_info=True)
             return
+
+        if loading and self._base_config is not None:
+            # Show inherited values without overwriting explicit entries from the YAML.
+            inherited = CHECKPOINT_SETTINGS & self._base_config._default_fields
+            predict_metadata = {key: value for key, value in predict_metadata.items() if key in inherited and value is not None}
+            self._base_config = self._base_config.copy(**predict_metadata)
 
         field_targets = (
             ("batch_size", self.data_form, int),
@@ -2037,6 +2081,8 @@ class PredictCommandWidget(QWidget):
             ("fill_gap_ms", self.postprocessing_form, float),
             ("min_syllable_ms", self.postprocessing_form, float),
             ("event_dist_min_ms", self.postprocessing_form, float),
+            ("event_dist_max_ms", self.postprocessing_form, str),
+            ("syllable_postprocessor", self.postprocessing_form, str),
             ("segment_threshold_low", self.postprocessing_form, float),
             ("segment_threshold_high", self.postprocessing_form, float),
             ("event_threshold", self.postprocessing_form, float),
@@ -2090,6 +2136,7 @@ class PredictCommandWidget(QWidget):
         prediction_state.split = str(self.evaluation_form.split)
         prediction_state.syllable_tolerance_ms = float(self.evaluation_form.syllable_tolerance_ms)
         return PredictGuiState(
+            base_config=self._base_config,
             paths=_copy_from_form(PredictPathsState, self.paths_form),
             data=data_state,
             trainer=trainer_state,
@@ -2098,7 +2145,15 @@ class PredictCommandWidget(QWidget):
         )
 
     def load_state(self, state: PredictGuiState) -> None:
-        _assign_to_form(self.paths_form, state.paths)
+        self._base_config = state.base_config
+        if state.paths.data_dir:
+            self.source_combo.setCurrentIndex(self.source_combo.count() - 1)
+        memory_only = self._base_config is not None and self._base_config.output_dir == ""
+        self.paths_form.output_dir_field.line_edit.setPlaceholderText(
+            "In memory only (no CSV)" if memory_only else "Next to each audio file"
+        )
+        with QSignalBlocker(self.paths_form.checkpoint_field):
+            _assign_to_form(self.paths_form, state.paths)
         _assign_to_form(self.data_form, state.data)
         _assign_to_form(self.runtime_form, state.data)
         _assign_to_form(self.trainer_form, state.trainer)
@@ -2107,6 +2162,7 @@ class PredictCommandWidget(QWidget):
         _assign_to_form(self.postprocessing_form, state.prediction)
         _assign_to_form(self.evaluation_form, state.prediction)
         _assign_to_form(self.whisperseg_decoder_form, state.whisperseg_decoder)
+        self._apply_checkpoint_defaults(loading=True)
         self._sync_model_class()
 
     def build_config(self) -> Config:
@@ -2164,19 +2220,6 @@ class _SignalLogHandler(logging.Handler):
         self._emit(f"{message}\n")
 
 
-class _ProcessMessageWriter:
-    def __init__(self, connection):
-        self._connection = connection
-
-    def write(self, text: str) -> int:
-        if text:
-            self._connection.send(("log", text))
-        return len(text)
-
-    def flush(self) -> None:
-        pass
-
-
 def _run_training_command(
     config: Config,
     *,
@@ -2226,7 +2269,7 @@ def _run_command_process(
     stop_event,
     output_connection,
 ) -> None:
-    writer = _ProcessMessageWriter(output_connection)
+    writer = _SignalWriter(lambda text: output_connection.send(("log", text)))
     stdout_tee = _TeeWriter(sys.__stdout__ or sys.stdout, writer)
     stderr_tee = _TeeWriter(sys.__stderr__ or sys.stderr, writer)
     root_logger = logging.getLogger()
@@ -2281,7 +2324,6 @@ class JobWorker(QObject):
         predict_after_train: dict[str, object] | None = None,
         stop_event: threading.Event | None = None,
         cancel_event: threading.Event | None = None,
-        run_train_in_process: bool = False,
     ):
         super().__init__()
         self.command_name = command_name
@@ -2293,7 +2335,6 @@ class JobWorker(QObject):
         self.predict_after_train = predict_after_train
         self.stop_event = stop_event
         self.cancel_event = cancel_event or threading.Event()
-        self.run_train_in_process = run_train_in_process
         self._train_process = None
         self._cancel_requested = False
 
@@ -2402,48 +2443,15 @@ class JobWorker(QObject):
     def run(self) -> None:
         try:
             with contextlib.ExitStack() as stack:
-                # Subprocess output already reaches this worker through its own pipe.
-                if not self.run_train_in_process:
-                    writer = _SignalWriter(self.log.emit)
-                    stack.enter_context(contextlib.redirect_stdout(_TeeWriter(sys.__stdout__ or sys.stdout, writer)))
-                    stack.enter_context(contextlib.redirect_stderr(_TeeWriter(sys.__stderr__ or sys.stderr, writer)))
-                    root_logger = logging.getLogger()
-                    gui_log_handler = _SignalLogHandler(self.log.emit)
-                    root_logger.addHandler(gui_log_handler)
-                    stack.callback(root_logger.removeHandler, gui_log_handler)
                 if self.command_name == "train" and self.audio is not None:
                     data_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="das-current-audio-")))
                     soundfile.write(data_dir / "current.wav", self.audio, self.samplerate, subtype="FLOAT")
                     self.annotations.to_csv(data_dir / "current_annotations.csv", index=False)
                     self.config = self.config.copy(data_dir=str(data_dir), split_within_files=True)
-                if self.run_train_in_process and self.command_name in {"train", "predict"}:
-                    payload = self._run_train_in_process()
-                elif self.command_name == "train":
-                    payload = _run_training_command(
-                        self.config,
-                        predict_after_train=self.predict_after_train,
-                        stop_event=self.stop_event,
-                        log_emit=self.log.emit,
-                    )
-                elif self.audio is not None:
-                    result = predict(self.config, audio=self.audio, samplerate=self.samplerate, verbose=True)
-                    prediction_after_train = None
-                else:
-                    result = predict(self.config, verbose=True)
-                    prediction_after_train = None
+                payload = self._run_train_in_process()
         except Exception:
             self.finished.emit({"ok": False, "command": self.command_name, "error": traceback.format_exc()})
         else:
-            if self.command_name != "train" and not self.run_train_in_process:
-                payload = {
-                    "ok": True,
-                    "command": self.command_name,
-                    "result": result,
-                    "time_offset_seconds": self.time_offset_seconds,
-                    "cancelled": bool(self.stop_event is not None and self.stop_event.is_set()),
-                }
-                if prediction_after_train is not None:
-                    payload["prediction_after_train"] = prediction_after_train
             self.finished.emit(payload)
 
 
@@ -2846,7 +2854,19 @@ class DASConformerWindow(QMainWindow):
         return clipped
 
 
+    def is_busy(self):
+        return self._thread is not None
+
+    def closeEvent(self, event):
+        if self.is_busy() or any(child.is_busy() for child in self.findChildren(DASConformerWindow)):
+            self._append_log_line("Wait for the current job to finish or cancel it before closing.")
+            event.ignore()
+            return
+        super().closeEvent(event)
+
     def run_active_command(self) -> None:
+        if self.is_busy():
+            return
         audio = None
         samplerate = None
         annotations = None
@@ -2860,6 +2880,11 @@ class DASConformerWindow(QMainWindow):
                     raise ValueError("No current audio provider is available.")
                 start_seconds, stop_seconds = self.predict_widget.current_audio_request()
                 audio, samplerate, time_offset_seconds = self.current_audio_provider(start_seconds, stop_seconds)
+            elif command_name == "predict" and config.output_dir == "":
+                raise ValueError(
+                    "This configuration returns predictions in memory. Choose an output directory "
+                    "for file or folder predictions in the GUI."
+                )
             elif command_name == "train":
                 if self.train_widget.paths_form.uses_current_audio():
                     audio, samplerate, time_offset_seconds = self.current_audio_provider(0.0, None)
@@ -2893,7 +2918,6 @@ class DASConformerWindow(QMainWindow):
             predict_after_train=predict_after_train,
             stop_event=self._stop_event,
             cancel_event=self._cancel_event,
-            run_train_in_process=command_name in {"train", "predict"},
         )
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)

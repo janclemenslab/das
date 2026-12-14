@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
+from tempfile import TemporaryDirectory
 from io import StringIO
 import json
 from pathlib import Path
@@ -12,6 +14,8 @@ from rich.console import Console
 from rich.table import Table
 from sklearn.metrics import classification_report, confusion_matrix
 import torch
+
+from .data.audio_dir import _annotations_clipped_to_intervals
 
 SYLLABLE_NONE_LABEL = "<none>"
 
@@ -67,82 +71,63 @@ def normalize_class_types(*, class_names: list[str], class_types) -> list[str]:
 
 
 def evaluate_file_predictions(
-    *,
-    dataset,
-    predictions=None,
-    chunk_probabilities: list[np.ndarray] | None = None,
-    context: PredictionResultContext,
+    *, dataset, context: PredictionResultContext, predictions=None, chunk_probabilities=None,
+    file_probabilities=None, annotations=None, dense_summary=None,
 ) -> PredictionEvaluation:
-    if chunk_probabilities is None:
-        chunk_probabilities = _prediction_batches_to_chunk_probabilities(predictions)
-    dense_matrix, dense_report, syllable_matrix, syllable_report, syllable_wer, summary = (
-        _classification_summaries_from_file_predictions(
-            dataset=dataset,
-            chunk_probabilities=chunk_probabilities,
-            class_names=context.class_names,
-            class_types=context.class_types,
-            frame_rate_hz=context.frame_rate_hz,
-            fill_gap_seconds=context.fill_gap_seconds,
-            min_syllable_seconds=context.min_syllable_seconds,
-            tolerance_seconds=context.tolerance_seconds,
-            event_dist_min_seconds=context.event_dist_min_seconds,
-            event_dist_max_seconds=context.event_dist_max_seconds,
-            postprocessor=context.postprocessor,
-            segment_threshold_low=context.segment_threshold_low,
-            segment_threshold_high=context.segment_threshold_high,
-            event_threshold=context.event_threshold,
+    if file_probabilities is None:
+        if chunk_probabilities is None:
+            chunk_probabilities = _prediction_batches_to_chunk_probabilities(predictions)
+        file_probabilities = _stitch_chunk_probabilities_by_file(
+            dataset, chunk_probabilities, trim_chunk_frames=context.legacy_data_padding
         )
+    if annotations is None:
+        annotations = prediction_annotations(dataset=dataset, file_probabilities=file_probabilities, context=context)
+
+    entries = []
+    for path, probabilities, predicted in zip(dataset.audio_files, file_probabilities, annotations, strict=True):
+        key = Path(path).resolve()
+        reference = dataset.annotations_by_audio.get(key)
+        if reference is not None:
+            entries.append((key, reference, probabilities, predicted))
+    return evaluate_tables(
+        entries, context.class_names, context.frame_rate_hz, context.tolerance_seconds,
+        intervals=getattr(dataset, "intervals_by_audio", {}), file_count=len(dataset.audio_files),
+        dense_summary=dense_summary,
+    )
+
+
+def evaluate_tables(entries, class_names, frame_rate_hz, tolerance_seconds, *, intervals, file_count, dense_summary=None):
+    """Score only the labeled portions of each file, using the same decoded events as the CSV."""
+    if not entries:
+        raise ValueError("Evaluation requires at least one annotated audio file.")
+    pairs = []
+    for path, reference, _, predicted in entries:
+        if path in intervals:
+            predicted = _annotations_clipped_to_intervals(predicted, intervals[path])
+        pairs.append((
+            load_reference_syllables(annotation_file=reference, class_names=class_names),
+            load_reference_syllables(annotation_file=predicted, class_names=class_names),
+        ))
+    if dense_summary is None:
+        dense_summary = classification_summary_from_files(
+            annotated_entries=[(path, ref, probs) for path, ref, probs, _ in entries],
+            class_names=class_names, frame_rate_hz=frame_rate_hz, intervals=intervals,
+        )
+    syllable_matrix, syllable_report, wer = syllable_classification_summary_from_syllable_pairs(
+        syllable_pairs=pairs, class_names=class_names, tolerance_seconds=tolerance_seconds
     )
     return PredictionEvaluation(
-        summary=summary,
-        class_names=context.class_names,
-        dense_matrix=dense_matrix,
-        dense_report=dense_report,
-        syllable_matrix=syllable_matrix,
-        syllable_report=syllable_report,
-        syllable_wer=syllable_wer,
+        summary={"evaluated_file_count": len(entries), "skipped_file_count": file_count - len(entries)},
+        class_names=class_names, dense_matrix=dense_summary[0], dense_report=dense_summary[1],
+        syllable_matrix=syllable_matrix, syllable_report=syllable_report, syllable_wer=wer,
     )
 
 
-def evaluate_supervised_predictions(
-    *,
-    model,
-    dataloader,
-    device,
-    context: PredictionResultContext,
-) -> PredictionEvaluation:
-
-    dense_matrix, dense_report = _classification_summary(
-        model=model,
-        dataloader=dataloader,
-        class_names=context.class_names,
-        device=device,
-    )
-    syllable_matrix, syllable_report, syllable_wer = _syllable_classification_summary(
-        model=model,
-        dataloader=dataloader,
-        class_names=context.class_names,
-        device=device,
-        frame_rate_hz=context.frame_rate_hz,
-        fill_gap_seconds=context.fill_gap_seconds,
-        min_syllable_seconds=context.min_syllable_seconds,
-        tolerance_seconds=context.tolerance_seconds,
-        postprocessor=context.postprocessor,
-        segment_threshold_low=context.segment_threshold_low,
-        segment_threshold_high=context.segment_threshold_high,
-    )
-    dataset = getattr(dataloader, "dataset", None)
-    return PredictionEvaluation(
-        summary={
-            "evaluated_file_count": len(getattr(dataset, "audio_files", [])),
-            "skipped_file_count": 0,
-        },
-        class_names=context.class_names,
-        dense_matrix=dense_matrix,
-        dense_report=dense_report,
-        syllable_matrix=syllable_matrix,
-        syllable_report=syllable_report,
-        syllable_wer=syllable_wer,
+def evaluate_supervised_predictions(*, model, dataloader, device, context: PredictionResultContext) -> PredictionEvaluation:
+    probabilities, targets = _collect_supervised_chunk_outputs(model=model, dataloader=dataloader, device=device)
+    return evaluate_file_predictions(
+        dataset=dataloader.dataset, chunk_probabilities=probabilities, context=context,
+        dense_summary=_classification_summary(probabilities, targets, context.class_names),
     )
 
 
@@ -180,8 +165,11 @@ def prediction_output_path(audio_file, *, output_dir: Path | None, output_suffix
     return (output_dir or audio_path.parent) / f"{audio_path.stem}{output_suffix}"
 
 
-def prediction_annotations(*, dataset, predictions, context: PredictionResultContext) -> list[pd.DataFrame]:
-    chunk_probabilities = _prediction_batches_to_chunk_probabilities(predictions)
+def prediction_annotations(*, dataset, context: PredictionResultContext, predictions=None, file_probabilities=None):
+    if file_probabilities is None:
+        file_probabilities = _stitch_chunk_probabilities_by_file(
+            dataset, _prediction_batches_to_chunk_probabilities(predictions), trim_chunk_frames=context.legacy_data_padding
+        )
     annotations = [
         _probabilities_to_syllable_annotations(
             probabilities=probabilities,
@@ -197,11 +185,7 @@ def prediction_annotations(*, dataset, predictions, context: PredictionResultCon
             segment_threshold_high=context.segment_threshold_high,
             event_threshold=context.event_threshold,
         )
-        for probabilities in _stitch_chunk_probabilities_by_file(
-            dataset,
-            chunk_probabilities,
-            trim_chunk_frames=context.legacy_data_padding,
-        )
+        for probabilities in file_probabilities
     ]
     for index, annotation in enumerate(annotations):
         duration = dataset.nb_samples_in_file[index] / dataset.samplerate_per_file[index]
@@ -225,12 +209,7 @@ def print_evaluation_report(report: PredictionEvaluation) -> None:
     print(f"Syllable WER: {report.syllable_wer:.4f}")
 
 
-def _classification_summary(*, model, dataloader, class_names: list[str], device) -> tuple[np.ndarray, str]:
-    chunk_probabilities, chunk_targets = _collect_supervised_chunk_outputs(
-        model=model,
-        dataloader=dataloader,
-        device=device,
-    )
+def _classification_summary(chunk_probabilities, chunk_targets, class_names):
     y_pred = np.concatenate([np.argmax(probabilities, axis=1) for probabilities in chunk_probabilities])
     y_true = np.concatenate(chunk_targets)
     labels = list(range(len(class_names)))
@@ -302,6 +281,7 @@ def classification_summary_from_files(
     annotated_entries: list[tuple[Path, Path | pd.DataFrame, np.ndarray]],
     class_names: list[str],
     frame_rate_hz: float,
+    intervals=None,
 ) -> tuple[np.ndarray, str]:
     y_true: list[np.ndarray] = []
     y_pred: list[np.ndarray] = []
@@ -314,9 +294,14 @@ def classification_summary_from_files(
             frame_count=probabilities.shape[0],
             frame_rate_hz=frame_rate_hz,
         )
-        time_steps = min(len(predicted_labels), len(target_labels))
-        y_true.append(target_labels[:time_steps])
-        y_pred.append(predicted_labels[:time_steps])
+        if intervals and _audio_file in intervals:
+            mask = np.zeros(len(predicted_labels), dtype=bool)
+            for start, stop in intervals[_audio_file]:
+                first = max(0, int(np.ceil(start * frame_rate_hz - 1e-9)))
+                mask[first:int(np.ceil(stop * frame_rate_hz - 1e-9))] = True
+            target_labels, predicted_labels = target_labels[mask], predicted_labels[mask]
+        y_true.append(target_labels)
+        y_pred.append(predicted_labels)
 
     labels = list(range(len(class_names)))
     flat_true = np.concatenate(y_true) if y_true else np.zeros((0,), dtype=np.int64)
@@ -330,91 +315,6 @@ def classification_summary_from_files(
         zero_division=0,
     )
     return matrix, report
-
-
-def _syllable_classification_summary(
-    *,
-    model,
-    dataloader,
-    class_names: list[str],
-    device,
-    frame_rate_hz: float,
-    fill_gap_seconds: float,
-    min_syllable_seconds: float,
-    tolerance_seconds: float,
-    postprocessor: str = "label_aware_dense",
-    segment_threshold_low: float = 0.5,
-    segment_threshold_high: float = 0.5,
-) -> tuple[np.ndarray, str, float]:
-    dataset = getattr(dataloader, "dataset", None)
-    if dataset is None or not hasattr(dataset, "annotation_files"):
-        raise ValueError("Syllable evaluation requires a dataset with annotation files.")
-
-    chunk_probabilities, _ = _collect_supervised_chunk_outputs(model=model, dataloader=dataloader, device=device)
-    file_probabilities = _stitch_chunk_probabilities_by_file(dataset, chunk_probabilities)
-
-    pairs = []
-    annotation_sources = getattr(dataset, "annotations", None) or dataset.annotation_files
-    for annotation_file, probabilities in zip(annotation_sources, file_probabilities, strict=True):
-        reference_syllables = load_reference_syllables(annotation_file=annotation_file, class_names=class_names)
-        predicted_syllables = _probabilities_to_syllable_segments(
-            probabilities=probabilities,
-            class_names=class_names,
-            frame_rate_hz=frame_rate_hz,
-            fill_gap_seconds=fill_gap_seconds,
-            min_syllable_seconds=min_syllable_seconds,
-            postprocessor=postprocessor,
-            segment_threshold_low=segment_threshold_low,
-            segment_threshold_high=segment_threshold_high,
-        )
-        pairs.append((reference_syllables, predicted_syllables))
-    return syllable_classification_summary_from_syllable_pairs(
-        syllable_pairs=pairs, class_names=class_names, tolerance_seconds=tolerance_seconds
-    )
-
-
-def _syllable_classification_summary_from_files(
-    *,
-    annotated_entries: list[tuple[Path, Path | pd.DataFrame, np.ndarray]],
-    class_names: list[str],
-    class_types: list[str],
-    frame_rate_hz: float,
-    fill_gap_seconds: float,
-    min_syllable_seconds: float,
-    tolerance_seconds: float,
-    event_dist_min_seconds: float = 0.0,
-    event_dist_max_seconds: float | None = None,
-    postprocessor: str = "label_aware_dense",
-    segment_threshold_low: float = 0.5,
-    segment_threshold_high: float = 0.5,
-    event_threshold: float = 0.5,
-) -> tuple[np.ndarray, str, float]:
-    syllable_pairs = []
-    for _audio_file, annotation_file, probabilities in annotated_entries:
-        syllable_pairs.append(
-            (
-                load_reference_syllables(annotation_file=annotation_file, class_names=class_names),
-                _probabilities_to_annotation_rows(
-                    probabilities=probabilities,
-                    class_names=class_names,
-                    class_types=class_types,
-                    frame_rate_hz=frame_rate_hz,
-                    fill_gap_seconds=fill_gap_seconds,
-                    min_syllable_seconds=min_syllable_seconds,
-                    event_dist_min_seconds=event_dist_min_seconds,
-                    event_dist_max_seconds=event_dist_max_seconds,
-                    postprocessor=postprocessor,
-                    segment_threshold_low=segment_threshold_low,
-                    segment_threshold_high=segment_threshold_high,
-                    event_threshold=event_threshold,
-                ),
-            )
-        )
-    return syllable_classification_summary_from_syllable_pairs(
-        syllable_pairs=syllable_pairs,
-        class_names=class_names,
-        tolerance_seconds=tolerance_seconds,
-    )
 
 
 def syllable_classification_summary_from_syllable_pairs(
@@ -488,81 +388,6 @@ def _prediction_batches_to_chunk_probabilities(predictions) -> list[np.ndarray]:
     return chunk_probabilities
 
 
-def _classification_summaries_from_file_predictions(
-    *,
-    dataset,
-    chunk_probabilities: list[np.ndarray],
-    class_names: list[str],
-    class_types: list[str],
-    frame_rate_hz: float,
-    fill_gap_seconds: float,
-    min_syllable_seconds: float,
-    tolerance_seconds: float,
-    event_dist_min_seconds: float = 0.0,
-    event_dist_max_seconds: float | None = None,
-    postprocessor: str = "label_aware_dense",
-    segment_threshold_low: float = 0.5,
-    segment_threshold_high: float = 0.5,
-    event_threshold: float = 0.5,
-) -> tuple[np.ndarray, str, np.ndarray, str, float, dict[str, int]]:
-    file_probabilities = _stitch_chunk_probabilities_by_file(dataset, chunk_probabilities)
-    annotated_entries, summary = _annotated_probability_entries(
-        dataset=dataset,
-        file_probabilities=file_probabilities,
-    )
-    if not annotated_entries:
-        raise ValueError("Evaluation requires at least one matching '*_annotations.csv' file.")
-
-    dense_matrix, dense_report = classification_summary_from_files(
-        annotated_entries=annotated_entries,
-        class_names=class_names,
-        frame_rate_hz=frame_rate_hz,
-    )
-    syllable_matrix, syllable_report, syllable_wer = _syllable_classification_summary_from_files(
-        annotated_entries=annotated_entries,
-        class_names=class_names,
-        class_types=class_types,
-        frame_rate_hz=frame_rate_hz,
-        fill_gap_seconds=fill_gap_seconds,
-        min_syllable_seconds=min_syllable_seconds,
-        tolerance_seconds=tolerance_seconds,
-        event_dist_min_seconds=event_dist_min_seconds,
-        event_dist_max_seconds=event_dist_max_seconds,
-        postprocessor=postprocessor,
-        segment_threshold_low=segment_threshold_low,
-        segment_threshold_high=segment_threshold_high,
-        event_threshold=event_threshold,
-    )
-    return dense_matrix, dense_report, syllable_matrix, syllable_report, syllable_wer, summary
-
-
-def _annotated_probability_entries(
-    *,
-    dataset,
-    file_probabilities: list[np.ndarray],
-) -> tuple[list[tuple[Path, Path | pd.DataFrame, np.ndarray]], dict[str, int]]:
-    annotated_entries = []
-    skipped_file_count = 0
-    annotations_by_audio = getattr(dataset, "annotations_by_audio", {})
-    annotation_files_by_audio = getattr(dataset, "annotation_files_by_audio", {})
-    for audio_file, probabilities in zip(dataset.audio_files, file_probabilities, strict=True):
-        audio_file_key = Path(audio_file).expanduser().resolve()
-        annotation_file = annotations_by_audio.get(audio_file_key)
-        if annotation_file is None:
-            annotation_file = annotation_files_by_audio.get(audio_file_key)
-        if annotation_file is None:
-            annotation_file = Path(audio_file).with_name(f"{Path(audio_file).stem}_annotations.csv")
-        if not isinstance(annotation_file, pd.DataFrame) and not annotation_file.exists():
-            skipped_file_count += 1
-            continue
-        annotated_entries.append((Path(audio_file), annotation_file, probabilities))
-
-    return annotated_entries, {
-        "evaluated_file_count": len(annotated_entries),
-        "skipped_file_count": skipped_file_count,
-    }
-
-
 def write_annotation_file(output_path: Path, annotation: pd.DataFrame, *, merge: bool = False) -> None:
     output_path = Path(output_path)
     if merge and output_path.exists():
@@ -570,7 +395,10 @@ def write_annotation_file(output_path: Path, annotation: pd.DataFrame, *, merge:
         if "start_seconds" in annotation.columns:
             annotation = annotation.sort_values("start_seconds", kind="stable", ignore_index=True)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    annotation.to_csv(output_path, index=False)
+    with TemporaryDirectory(dir=output_path.parent) as temp:
+        staged = Path(temp) / output_path.name
+        annotation.to_csv(staged, index=False)
+        staged.replace(output_path)
 
 
 def _collect_supervised_chunk_outputs(*, model, dataloader, device) -> tuple[list[np.ndarray], list[np.ndarray]]:
@@ -1132,10 +960,17 @@ def _match_syllables(
     matched_predictions: set[int] = set()
     matched_pairs: list[tuple[int, int]] = []
 
+    onsets = [float(row["start_seconds"]) for row in predicted_syllables]
+    order = sorted(range(len(onsets)), key=onsets.__getitem__)
+    sorted_onsets = [onsets[i] for i in order]
     for reference_idx, reference in enumerate(reference_syllables):
         best_prediction_idx: int | None = None
         best_distance: float | None = None
-        for prediction_idx, prediction in enumerate(predicted_syllables):
+        onset = float(reference["start_seconds"])
+        left = bisect_left(sorted_onsets, onset - tolerance_seconds)
+        right = bisect_right(sorted_onsets, onset + tolerance_seconds)
+        for prediction_idx in order[left:right]:
+            prediction = predicted_syllables[prediction_idx]
             if prediction_idx in matched_predictions:
                 continue
             onset_delta = abs(float(reference["start_seconds"]) - float(prediction["start_seconds"]))
@@ -1144,7 +979,7 @@ def _match_syllables(
                 continue
 
             distance = onset_delta + offset_delta
-            if best_distance is None or distance < best_distance:
+            if best_distance is None or (distance, prediction_idx) < (best_distance, best_prediction_idx):
                 best_prediction_idx = prediction_idx
                 best_distance = distance
         if best_prediction_idx is not None:
@@ -1154,6 +989,10 @@ def _match_syllables(
 
 
 def _levenshtein_distance(reference_tokens: list[str], predicted_tokens: list[str]) -> int:
+    if reference_tokens == predicted_tokens:
+        return 0
+    if len(set(reference_tokens + predicted_tokens)) <= 1:
+        return abs(len(reference_tokens) - len(predicted_tokens))
     previous_row = list(range(len(predicted_tokens) + 1))
     for reference_idx, reference_token in enumerate(reference_tokens, start=1):
         current_row = [reference_idx]

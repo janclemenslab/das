@@ -78,4 +78,8 @@ To measure accuracy, use a folder of held-out recordings with manual annotation 
 das predict --data-dir held-out --checkpoint MODEL.ckpt --output-dir predictions --evaluate
 ```
 
+Evaluation skips unlabeled recordings and scores only the portions marked for review with `annotation_start` and `annotation_end`. Without markers, it scores the entire labeled recording. DAS rejects paths that would overwrite a reference during evaluation or send two recordings to the same output file.
+
+To repeat a test on the original training folder, add `--split test` to the evaluation command. New checkpoints trained from audio record the relative filenames and sample ranges in each split. Older checkpoints may lack this information. In that case DAS warns before creating a new split, which can overlap the original training set. Use a separate held-out folder for independent scores.
+
 For TCN, Conformer, and TweetyNet models with one segment label plus background, `--segment-threshold-low` sets the minimum probability across a segment. At least one frame must also exceed `--segment-threshold-high`. With multiple segment labels, DAS takes the most probable class at each frame. `--event-threshold` sets the peak detection threshold for point events. Run `das predict --help` for duration, gap, and event-spacing controls.

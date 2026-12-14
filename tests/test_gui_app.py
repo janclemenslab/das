@@ -527,6 +527,7 @@ def test_train_include_labels_dropdown_populates_from_data_dir(qtbot, tmp_path: 
     qtbot.addWidget(window)
 
     window.train_widget.paths_form.data_dir = str(tmp_path)
+    qtbot.waitUntil(lambda: bool(window.train_widget.include_labels_widget.available_labels))
     labels = [
         window.train_widget.include_labels_widget.combo.itemText(index)
         for index in range(window.train_widget.include_labels_widget.combo.count())
@@ -537,12 +538,10 @@ def test_train_include_labels_dropdown_populates_from_data_dir(qtbot, tmp_path: 
     assert window.train_widget.build_config().include_labels == ["pulse"]
 
 
-@pytest.mark.parametrize("data_dir", ["", "/unused/training-audio"])
-def test_train_include_labels_uses_current_annotations(qtbot, data_dir):
+def test_train_include_labels_uses_current_annotations(qtbot, tmp_path):
     annotations = pd.DataFrame({"name": ["sine", "pulse", "pulse", "noise", "annotation_start", "annotation_end"]})
-    window = gui.DASConformerWindow(current_annotations_provider=lambda: annotations)
+    window = gui.DASConformerWindow(current_audio_provider=lambda *_: None, current_annotations_provider=lambda: annotations)
     qtbot.addWidget(window)
-    window.train_widget.paths_form.data_dir = data_dir
     widget = window.train_widget.include_labels_widget
 
     assert widget.available_labels == ["pulse", "sine"]
@@ -552,6 +551,14 @@ def test_train_include_labels_uses_current_annotations(qtbot, data_dir):
     widget.combo._toggle_activated_index(1)
 
     assert window.train_widget.build_config().include_labels == ["pulse"]
+
+    sf.write(tmp_path / "clip.wav", np.zeros(1000), 1000)
+    (tmp_path / "clip_annotations.csv").write_text("name,start_seconds,stop_seconds\nchirp,0.1,0.2\n")
+    window.train_widget.paths_form.data_dir = str(tmp_path)
+    qtbot.waitUntil(lambda: widget.available_labels == ["chirp"])
+    assert window.train_widget.build_config().include_labels == []
+    window.train_widget.paths_form.data_source_combo.setCurrentText("Current audio")
+    assert widget.available_labels == ["pulse", "sine"]
 
 
 def test_train_include_labels_handles_empty_current_annotations(qtbot):
@@ -1198,11 +1205,33 @@ def test_predict_checkpoint_selection_loads_checkpoint_predict_defaults(qtbot, t
     assert widget.postprocessing_form.fill_gap_ms == 3.5
     assert widget.postprocessing_form.min_syllable_ms == 12.0
 
+    config = Config(mode="predict", checkpoint=str(checkpoint_path), min_syllable_ms=10.0)
+    widget.load_state(gui.predict_config_to_gui_state(config))
+    assert widget.postprocessing_form.fill_gap_ms == 3.5
+    assert widget.postprocessing_form.min_syllable_ms == 10.0
+    widget.postprocessing_form.fill_gap_ms = 10.0
+    assert "fill_gap_ms" not in widget.build_config()._default_fields
 
-def test_predict_worker_passes_audio_only_for_current_audio(qtbot, monkeypatch: pytest.MonkeyPatch):
+
+@pytest.fixture
+def local_command(monkeypatch):
+    # Exercise the actual child entry point with a local pipe for mocked model calls.
+    def run(worker):
+        messages = []
+        gui._run_command_process(
+            worker.command_name, worker.config, worker.predict_after_train, worker.audio,
+            worker.samplerate, worker.time_offset_seconds, worker.stop_event,
+            SimpleNamespace(send=messages.append, close=lambda: None),
+        )
+        return next(payload for kind, payload in messages if kind == "finished")
+
+    monkeypatch.setattr(gui.JobWorker, "_run_train_in_process", run)
+
+
+def test_predict_worker_passes_audio_only_for_current_audio(qtbot, monkeypatch: pytest.MonkeyPatch, local_command):
     calls = []
 
-    def fake_predict(config, *, audio=None, samplerate=None, verbose=False):
+    def fake_predict(config, *, audio=None, samplerate=None, verbose=False, stop_event=None):
         calls.append({"config": config, "audio": audio, "samplerate": samplerate, "verbose": verbose})
         if audio is None:
             return ["/tmp/predictions/file_annotations.csv"]
@@ -1265,7 +1294,7 @@ def test_process_worker_handles_closed_output_pipe(qtbot, monkeypatch, has_resul
         assert "process exited" in result["error"]
 
 
-def test_train_worker_predicts_after_successful_training(qtbot, monkeypatch: pytest.MonkeyPatch):
+def test_train_worker_predicts_after_successful_training(qtbot, monkeypatch: pytest.MonkeyPatch, local_command):
     calls = []
 
     def fake_train(config, *, verbose=False, stop_event=None, emit_epoch_logs=False):
@@ -1344,7 +1373,7 @@ def test_annotated_region_predict_after_training_uses_provider_bounds(qtbot):
     assert calls == [(0.2, 1.0)]
 
 
-def test_train_worker_skips_prediction_after_cancelled_or_failed_training(qtbot, monkeypatch: pytest.MonkeyPatch):
+def test_train_worker_skips_prediction_after_cancelled_or_failed_training(qtbot, monkeypatch: pytest.MonkeyPatch, local_command):
     predict_calls = []
 
     def fake_cancelled_train(config, *, verbose=False, stop_event=None, emit_epoch_logs=False):
@@ -1483,3 +1512,28 @@ def test_whisperseg_lora_and_full_recipes_survive_gui_switches(qtbot):
     assert native.unfreeze_encoder_after == 3
     assert _magicgui_field_is_hidden(settings.gui.unfreeze_encoder_after)
     native.copy(data_dir="data", output_dir="run").validate()
+
+@pytest.mark.parametrize("command", ["train", "predict"])
+def test_gui_keeps_settings_missing_from_the_form(qtbot, tmp_path, command):
+    cfg = Config(mode=command, data_dir=str(tmp_path), output_dir="", audio_dataset="microphone",
+                 checkpoint="whisperseg-aer:small-ms", frequency_scale=2.0, spec_time_step=0.004,
+                 min_frequency=500, data_samplerate_hz=22050, target_samplerate_hz=32000,
+                 validation_fraction=0.25, test_fraction=0.15, split_within_files=True)
+    window = gui.DASConformerWindow(startup_config=cfg)
+    qtbot.addWidget(window)
+    widget = window.active_widget()
+    widget.data_form.batch_size = 3
+    actual = widget.build_config()
+    assert actual.to_mapping() == cfg.copy(batch_size=3).to_mapping()
+
+
+def test_in_memory_folder_config_does_not_send_results_to_open_audio(qtbot, tmp_path, monkeypatch):
+    cfg = Config(mode="predict", data_dir=str(tmp_path), output_dir="", checkpoint="model.ckpt")
+    window = gui.DASConformerWindow(startup_config=cfg, current_audio_provider=lambda *_: None)
+    qtbot.addWidget(window)
+    errors = []
+    monkeypatch.setattr(window, "_show_error", lambda title, message: errors.append(message))
+    window.run_active_command()
+    assert "Choose an output directory" in errors[0]
+    assert not window.is_busy()
+    assert window.predict_widget.build_config().output_dir == ""

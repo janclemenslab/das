@@ -8,9 +8,6 @@ from typing import Literal
 
 import yaml
 
-from .models.decoders import serialize_decoder_config
-from .models.encoders import TcnPadding, serialize_encoder_config
-from .models.frontends import PadMode, serialize_frontend_config
 from .whisperseg.catalog import MODEL_OPTIONS
 
 ModeName = Literal["train", "predict", "gui"]
@@ -18,12 +15,16 @@ SplitName = Literal["train", "val", "test"]
 TrainerAccelerator = Literal["auto", "cpu", "cuda", "mps", "tpu"]
 SyllablePostprocessor = Literal["binary_mask", "label_aware_dense"]
 ExistingAnnotations = Literal["skip", "overwrite", "merge"]
+CHECKPOINT_SETTINGS = {
+    "fill_gap_ms", "min_syllable_ms", "event_dist_min_ms", "event_dist_max_ms",
+    "syllable_postprocessor", "segment_threshold_low", "segment_threshold_high", "event_threshold",
+}
 
 
 @dataclass(frozen=True)
 class _BackendDefault:
-    native: int | float | bool | None
-    whisperseg: int | float | bool | None
+    native: int | float | bool | str | None
+    whisperseg: int | float | bool | str | None
     lora: object = ...
 
     def __repr__(self) -> str:
@@ -360,7 +361,7 @@ class Config:
         help="Seconds between frontend frames.",
         parser=_optional_float_parser,
     )
-    frontend_pad_mode: PadMode = _config_field(
+    frontend_pad_mode: Literal["constant", "reflect", "replicate", "circular"] = _config_field(
         "constant",
         help="Padding mode for convolutional frontends.",
         parser=str,
@@ -412,7 +413,7 @@ class Config:
         help="Whether TCN blocks use separable convolutions.",
         parser=_bool_or_list_parser,
     )
-    encoder_padding: TcnPadding = _config_field(
+    encoder_padding: Literal["same", "causal"] = _config_field(
         "same",
         help="TCN padding mode.",
         parser=str,
@@ -556,35 +557,35 @@ class Config:
         parser=_bool_parser,
         bool_flag=True,
     )
-    fill_gap_ms: float = _config_field(10.0, help="Merge gaps shorter than this many milliseconds.", parser=float)
-    min_syllable_ms: float = _config_field(10.0, help="Drop detections shorter than this many milliseconds.", parser=float)
+    fill_gap_ms: float = _config_field(_BackendDefault(10.0, 10.0), help="Merge gaps shorter than this many milliseconds.", parser=float)
+    min_syllable_ms: float = _config_field(_BackendDefault(10.0, 10.0), help="Drop detections shorter than this many milliseconds.", parser=float)
     segment_threshold_low: float = _config_field(
-        0.5,
+        _BackendDefault(0.5, 0.5),
         help="Low probability threshold used to retain binary segment boundaries.",
         parser=float,
     )
     segment_threshold_high: float = _config_field(
-        0.5,
+        _BackendDefault(0.5, 0.5),
         help="High probability threshold a binary segment must reach to be retained.",
         parser=float,
     )
     event_threshold: float = _config_field(
-        0.5,
+        _BackendDefault(0.5, 0.5),
         help="Minimum peak probability used to retain event detections.",
         parser=float,
     )
     event_dist_min_ms: float = _config_field(
-        0.0,
+        _BackendDefault(0.0, 0.0),
         help="Drop event detections closer than this many milliseconds to a neighboring event of the same class.",
         parser=float,
     )
     event_dist_max_ms: float | None = _config_field(
-        None,
+        _BackendDefault(None, None),
         help="Drop event detections farther than this many milliseconds from both neighboring events of the same class.",
         parser=_optional_float_parser,
     )
     syllable_postprocessor: SyllablePostprocessor = _config_field(
-        "label_aware_dense",
+        _BackendDefault("label_aware_dense", "label_aware_dense"),
         help="Syllable postprocessor used to convert frame logits into annotation rows.",
         parser=str,
         choices=["binary_mask", "label_aware_dense"],
@@ -617,6 +618,11 @@ class Config:
     _default_fields: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if self.merge:
+            if self.existing_annotations == "skip":
+                raise ValueError("merge=True conflicts with existing_annotations='skip'.")
+            self.existing_annotations = "merge"
+            self.merge = False
         default_fields = set(self._default_fields)
         if self.output_dir is None:
             default_fields.add("output_dir")
@@ -690,6 +696,8 @@ class Config:
         return payload
 
     def frontend_mapping(self, *, include_raw_num_channels: bool = True) -> dict[str, object]:
+        from .models.frontends import serialize_frontend_config
+
         return serialize_frontend_config(
             {
                 "type": str(self.frontend_type),
@@ -708,6 +716,8 @@ class Config:
         )
 
     def encoder_mapping(self) -> dict[str, object]:
+        from .models.encoders import serialize_encoder_config
+
         return serialize_encoder_config(
             {
                 "type": str(self.encoder_type),
@@ -724,6 +734,8 @@ class Config:
         )
 
     def decoder_mapping(self) -> dict[str, object]:
+        from .models.decoders import serialize_decoder_config
+
         return serialize_decoder_config(
             {
                 "type": str(self.decoder_type),
@@ -922,4 +934,9 @@ def save_config(config: Config, destination: str) -> Path:
 
 
 def format_config_yaml(config: Config) -> str:
-    return yaml.safe_dump(config.to_mapping(), sort_keys=False)
+    payload = config.to_mapping()
+    if config.mode == "predict":
+        # An omitted setting inherits the checkpoint value, even after saving and reloading.
+        for key in CHECKPOINT_SETTINGS & config._default_fields:
+            del payload[key]
+    return yaml.safe_dump(payload, sort_keys=False)

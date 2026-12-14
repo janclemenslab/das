@@ -9,7 +9,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRYPOINT = ROOT / "scripts" / "das_pyinstaller_entry.py"
-APP_ENTRYPOINT = ROOT / "scripts" / "das_app_entry.py"
 APP_ICON = ROOT / "assets" / "DAS.icns"
 PRESETS = ROOT / "src" / "das" / "presets"
 
@@ -98,7 +97,7 @@ def build_pyinstaller_args(name: str, onefile: bool, app: bool = False) -> list[
         args.extend(["--hidden-import", module])
     for module in EXCLUDED_MODULES:
         args.extend(["--exclude-module", module])
-    args.append(str(APP_ENTRYPOINT if app else ENTRYPOINT))
+    args.append(str(ENTRYPOINT))
     return args
 
 

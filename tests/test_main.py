@@ -1097,29 +1097,14 @@ def test_whisperseg_segment_audio_passes_generation_settings(verbose):
 def test_train_whisperseg_uses_shared_evaluation_report(monkeypatch: pytest.MonkeyPatch):
     import das.whisperseg.train as whisper_train
 
-    class FakeDataModule:
-        has_test = True
-
-        def split_stats(self):
-            return [
-                {
-                    "split": "test",
-                    "audio_file_count": 1,
-                    "audio_minutes": 0.1,
-                    "annotation_file_count": 1,
-                    "annotation_minutes": 0.01,
-                }
-            ]
-
     report_calls = {}
     train_calls = {}
-    fake_datamodule = FakeDataModule()
-
+    splits = {"test": {"clip.wav": [[0, 100, 1000]]}}
     monkeypatch.setattr(api, "resolve_training_data_dir", lambda data_dir: data_dir)
-    monkeypatch.setattr(api, "_build_whisperseg_report_datamodule", lambda config, data_dir: fake_datamodule)
 
     def fake_train_whisperseg(**kwargs):
         train_calls.update(kwargs)
+        kwargs["checkpoint_metadata"]["splits"] = splits
         return "/tmp/run/checkpoints/zf_20260423_203741_model.ckpt"
 
     monkeypatch.setattr(whisper_train, "train", fake_train_whisperseg)
@@ -1130,7 +1115,7 @@ def test_train_whisperseg_uses_shared_evaluation_report(monkeypatch: pytest.Monk
         report_calls.update(kwargs)
         return {"evaluated_file_count": 1, "skipped_file_count": 0}
 
-    monkeypatch.setattr(api, "_print_whisperseg_evaluation_report", fake_print_report)
+    monkeypatch.setattr(api, "_predict_whisperseg", fake_print_report)
 
     result = api._train_whisperseg(
         Config(
@@ -1171,6 +1156,7 @@ def test_train_whisperseg_uses_shared_evaluation_report(monkeypatch: pytest.Monk
     assert train_calls["checkpoint_filename"] == "zf_20260423_203741_model"
     assert train_calls["save_resumable_checkpoint"] is False
     assert train_calls["checkpoint_metadata"] == {
+        "splits": splits,
         "version": 1,
         "backend": "whisperseg",
         "train": {
@@ -1192,9 +1178,9 @@ def test_train_whisperseg_uses_shared_evaluation_report(monkeypatch: pytest.Monk
             "warmup_steps": 100,
         },
     }
-    assert report_calls["checkpoint_path"] == "/tmp/run/checkpoints/zf_20260423_203741_model.ckpt"
-    assert report_calls["datamodule"] is fake_datamodule
-    assert report_calls["split"] == "test"
+    assert report_calls["config"].checkpoint == result
+    assert report_calls["config"].split == "test"
+    assert report_calls["splits"] is splits
 
 
 def test_whisperseg_train_uses_regular_checkpoint_callback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -1222,7 +1208,7 @@ def test_whisperseg_train_uses_regular_checkpoint_callback(tmp_path: Path, monke
 
     monkeypatch.setattr(whisper_train, "load_model", lambda **kwargs: (FakeModel(), object()))
     monkeypatch.setattr(whisper_train, "resolve_training_data_dir", lambda data_dir: data_dir)
-    monkeypatch.setattr(whisper_train, "get_audio_and_label_paths", lambda folder: (["clip.wav"], ["clip.csv"]))
+    monkeypatch.setattr(whisper_train, "get_audio_and_label_paths", lambda folder, **kwargs: (["clip.wav"], ["clip.csv"]))
     monkeypatch.setattr(
         whisper_train,
         "determine_default_config",
@@ -1236,7 +1222,8 @@ def test_whisperseg_train_uses_regular_checkpoint_callback(tmp_path: Path, monke
         },
     )
     monkeypatch.setattr(whisper_train, "get_cluster_codebook", lambda *args, **kwargs: {"song": 0})
-    monkeypatch.setattr(whisper_train, "build_vocalseg_clip_records", lambda *args, **kwargs: ([object()], [], []))
+    record = SimpleNamespace(audio_path="data/clip.wav", interval_start_sample=0, interval_stop_sample=10, input_samplerate=1000)
+    monkeypatch.setattr(whisper_train, "build_vocalseg_clip_records", lambda *args, **kwargs: ([record], [], []))
     monkeypatch.setattr(whisper_train, "VocalSegDataset", lambda *args, **kwargs: [0])
     monkeypatch.setattr(whisper_train, "ModelCheckpoint", FakeCheckpoint)
     monkeypatch.setattr(whisper_train, "LearningRateMonitor", lambda **kwargs: ("lr", kwargs))
@@ -1383,27 +1370,16 @@ def test_whisperseg_evaluation_uses_shared_report_printer(monkeypatch: pytest.Mo
         cluster_codebook = {"song": 0}
         default_segmentation_config = {"spec_time_step": 0.25}
 
+    path = Path("clip.wav").resolve()
     datamodule = SimpleNamespace(
-        subsets={"test": {"audio": [Path("clip.wav")], "annotation_tables": [annotation_table]}},
+        subsets={"test": {"audio": [path], "annotation_tables": [annotation_table]}},
+        audio_file_info_by_path={path: {"frames": 4, "samplerate": 4}},
     )
     captured = {}
-
-    monkeypatch.setattr(api, "_whisper_segmenter", lambda config, *, verbose=False: FakeSegmenter())
-    monkeypatch.setattr(api, "load_audio_array", lambda audio_file, **kwargs: (np.zeros(4, dtype=np.float32), 4))
-    monkeypatch.setattr(
-        api,
-        "_whisper_segment_audio",
-        lambda segmenter, config, audio, samplerate, filename=None, verbose=False: pd.DataFrame(
-            [{"filename": filename, "name": "song", "start_seconds": 0.0, "stop_seconds": 0.5}]
-        ),
-    )
     monkeypatch.setattr(api.prediction_results, "print_evaluation_report", lambda report: captured.update(report.__dict__))
-
     summary = api._print_whisperseg_evaluation_report(
-        Config(mode="predict", data_dir="data", checkpoint="model.ckpt"),
-        checkpoint_path="model.ckpt",
-        datamodule=datamodule,
-        split="test",
+        Config(mode="predict", data_dir="data", checkpoint="model.ckpt", split="test"),
+        segmenter=FakeSegmenter(), datamodule=datamodule, predictions={path: annotation_table}, intervals={path: [(0, 1)]}
     )
 
     assert summary == {"evaluated_file_count": 1, "skipped_file_count": 0}
@@ -1417,11 +1393,15 @@ def test_predict_whisperseg_evaluate_prints_report_not_predictions(monkeypatch: 
         cluster_codebook = {"song": 0}
 
     report_calls = {}
-    fake_datamodule = object()
+    path = Path("clip.wav")
+    fake_datamodule = SimpleNamespace(
+        subsets={"test": {"audio": [path]}}, reference_paths=set(),
+        reviewed_intervals=lambda split: {path.resolve(): [(0, 1)]},
+    )
 
     monkeypatch.setattr(api, "_is_whisperseg_predict_checkpoint", lambda checkpoint: checkpoint == "model.ckpt")
     monkeypatch.setattr(api, "_whisper_segmenter", lambda config, *, verbose=False: FakeSegmenter())
-    monkeypatch.setattr(api, "_whisper_audio_paths", lambda data_dir: [Path("clip.wav")])
+    monkeypatch.setattr(api, "_whisper_audio_paths", lambda data_dir, **kwargs: [Path("clip.wav")])
     monkeypatch.setattr(api, "load_audio_array", lambda audio_file, **kwargs: (np.zeros(4, dtype=np.float32), 4))
     monkeypatch.setattr(
         api,
@@ -1431,7 +1411,7 @@ def test_predict_whisperseg_evaluate_prints_report_not_predictions(monkeypatch: 
         ),
     )
     monkeypatch.setattr(api, "resolve_training_data_dir", lambda data_dir: data_dir)
-    monkeypatch.setattr(api, "_build_whisperseg_report_datamodule", lambda config, data_dir: fake_datamodule)
+    monkeypatch.setattr(api, "_build_whisperseg_report_datamodule", lambda config, data_dir, **kwargs: fake_datamodule)
 
     def fake_print_report(config, **kwargs):
         report_calls["config"] = config
@@ -1457,7 +1437,8 @@ def test_predict_whisperseg_evaluate_prints_report_not_predictions(monkeypatch: 
     assert "Dense confusion matrix:" in output
     assert '"name": "song"' not in output
     assert report_calls["datamodule"] is fake_datamodule
-    assert report_calls["split"] == "test"
+    assert report_calls["config"].split == "test"
+    assert list(report_calls["predictions"]) == [path.resolve()]
 
 
 def test_predict_whisperseg_passes_merge_to_annotation_writer(
@@ -1471,7 +1452,7 @@ def test_predict_whisperseg_passes_merge_to_annotation_writer(
 
     monkeypatch.setattr(api, "_is_whisperseg_predict_checkpoint", lambda checkpoint: checkpoint == "model.ckpt")
     monkeypatch.setattr(api, "_whisper_segmenter", lambda config, *, verbose=False: FakeSegmenter())
-    monkeypatch.setattr(api, "_whisper_audio_paths", lambda data_dir: [Path("clip.wav")])
+    monkeypatch.setattr(api, "_whisper_audio_paths", lambda data_dir, **kwargs: [Path("clip.wav")])
     monkeypatch.setattr(api, "load_audio_array", lambda audio_file, **kwargs: (np.zeros(4, dtype=np.float32), 4))
     monkeypatch.setattr(
         api,
@@ -1701,7 +1682,7 @@ def test_infer_samplerate_finds_nested_audio(tmp_path: Path):
     nested.mkdir()
     sf.write(nested / "clip.wav", np.zeros(128, dtype=np.float32), 16_000)
 
-    assert api._infer_samplerate(str(tmp_path)) == 16_000
+    assert api._infer_samplerate(api.scan_recordings(tmp_path)[0]) == 16_000
 
 
 def test_train_resamples_mixed_rate_folder_to_median(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
@@ -1744,6 +1725,9 @@ def test_train_uses_target_samplerate_without_inferring_input_rates(tmp_path: Pa
             self.annotated_audio_files = [Path("annotated.wav")]
             self.has_test = False
 
+        def split_manifest(self):
+            return {}
+
     monkeypatch.setattr(api, "AudioDirDataModule", FakeDataModule)
     monkeypatch.setattr(api, "_infer_samplerate", lambda data_dir, **kwargs: pytest.fail("should not infer input rates"))
 
@@ -1761,7 +1745,7 @@ def test_train_uses_config_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     trainer_kwargs = {}
     checkpoint_kwargs = {}
 
-    monkeypatch.setattr(api, "_infer_samplerate", lambda data_dir, **kwargs: 16_000)
+    monkeypatch.setattr(api, "scan_recordings", lambda *a, **k: ({"clip.wav": {"samplerate": 16_000}}, {}))
     monkeypatch.setattr(api, "_training_start_timestamp", lambda: "20260423_203741")
 
     class FakeDataModule:
@@ -1775,6 +1759,9 @@ def test_train_uses_config_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             self.num_time_steps = kwargs["num_time_steps"]
             self.chunk_stride = kwargs["chunk_stride"]
             self.has_test = False
+
+        def split_manifest(self):
+            return {}
 
         @property
         def has_val(self):
@@ -1830,6 +1817,7 @@ def test_train_uses_config_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert model_kwargs["class_names"] == ["noise", "cfg_song"]
     assert model_kwargs["class_types"] == ["segment", "event"]
     assert model_kwargs["checkpoint_metadata"] == {
+        "splits": {},
         "version": 1,
         "predict": {
             "num_time_steps": 2048,
@@ -2123,6 +2111,7 @@ def test_predict_uses_checkpoint_metadata_and_predict_config(
             existing_annotations="merge",
             fill_gap_ms=15,
             min_syllable_ms=25,
+            syllable_postprocessor="label_aware_dense",
             event_dist_min_ms=7,
             event_dist_max_ms=8,
         )
@@ -2581,7 +2570,7 @@ def test_evaluate_uses_predict_loader_when_split_is_missing(monkeypatch: pytest.
     monkeypatch.setattr(
         api.prediction_results,
         "evaluate_file_predictions",
-        lambda **kwargs: api.PredictionEvaluation(
+        lambda **kwargs: api.prediction_results.PredictionEvaluation(
             summary={"evaluated_file_count": 1, "skipped_file_count": 0},
             class_names=kwargs["context"].class_names,
             dense_matrix=np.array([[1.0, 0.0], [0.0, 1.0]]),
@@ -2644,7 +2633,7 @@ def test_evaluate_uses_split_loader_when_requested(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(
         api.prediction_results,
         "evaluate_supervised_predictions",
-        lambda **kwargs: api.PredictionEvaluation(
+        lambda **kwargs: api.prediction_results.PredictionEvaluation(
             summary={"evaluated_file_count": 1, "skipped_file_count": 0},
             class_names=kwargs["context"].class_names,
             dense_matrix=np.array([[1.0, 0.0], [0.0, 1.0]]),
@@ -2712,7 +2701,7 @@ def test_train_stop_event_adds_callback_and_requests_stop(tmp_path: Path, monkey
     fit_call = {}
     stop_event = threading.Event()
 
-    monkeypatch.setattr(api, "_infer_samplerate", lambda data_dir, **kwargs: 16_000)
+    monkeypatch.setattr(api, "scan_recordings", lambda *a, **k: ({"clip.wav": {"samplerate": 16_000}}, {}))
 
     class FakeDataModule:
         def __init__(self, **kwargs):
@@ -2723,6 +2712,9 @@ def test_train_stop_event_adds_callback_and_requests_stop(tmp_path: Path, monkey
             self.class_names = ["noise", "song"]
             self.input_num_channels = 1
             self.has_test = False
+
+        def split_manifest(self):
+            return {}
 
         @property
         def has_val(self):

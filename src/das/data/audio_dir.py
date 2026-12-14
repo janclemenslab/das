@@ -508,6 +508,17 @@ def audio_file_info(path: str | Path, *, audio_dataset: str | None = None, data_
         audio.close()
 
 
+def _whisper_normalize_audio_array(audio) -> np.ndarray:
+    array = np.asarray(audio, dtype=np.float32)
+    if array.ndim == 1:
+        return array
+    if array.ndim != 2:
+        raise ValueError(f"Expected audio with 1 or 2 dimensions, got shape {array.shape}.")
+    if array.shape[0] <= 32 < array.shape[1]:
+        array = array.T
+    return np.mean(array, axis=1).astype(np.float32)
+
+
 def load_audio_array(
     path: str | Path, *, audio_dataset: str | None = None, data_samplerate_hz: float | None = None
 ) -> tuple[np.ndarray, int]:
@@ -758,6 +769,8 @@ def _paired_annotation_files(audio_file: Path) -> list[Path]:
             continue
         seen.add(resolved)
         existing.append(candidate)
+    if len(existing) > 1:
+        raise ValueError(f"Multiple annotation files for {audio_file}: {', '.join(path.name for path in existing)}. Keep one.")
     return existing
 
 
@@ -891,7 +904,7 @@ def _annotations_clipped_to_intervals(
         for interval_start, interval_stop in merged_intervals:
             clipped_start = max(start, float(interval_start))
             clipped_stop = min(stop, float(interval_stop))
-            if clipped_stop > clipped_start or (stop == start and interval_start <= start <= interval_stop):
+            if clipped_stop > clipped_start or (stop == start and interval_start <= start < interval_stop):
                 clipped = row.copy()
                 clipped["start_seconds"] = clipped_start
                 clipped["stop_seconds"] = clipped_stop
@@ -914,10 +927,27 @@ def _pad_normalized_chunk(chunk: np.ndarray, num_time_steps: int) -> np.ndarray:
     return chunk
 
 
+class AnnotationIndex:
+    """Find overlapping rows, including long calls that started before the chunk."""
+
+    def __init__(self, table, min_duration):
+        self.table = table.sort_values("start_seconds", kind="stable")
+        self.starts = self.table.start_seconds.to_numpy()
+        self.stops = np.maximum.accumulate(self.table.stop_seconds.to_numpy())
+        self.margin = max(0.0, min_duration / 2)
+
+    def between(self, start, stop):
+        first = self.stops.searchsorted(start - self.margin, side="left")
+        last = self.starts.searchsorted(stop + self.margin, side="right")
+        return self.table.iloc[first:last]
+
+
 def dense_targets(annotations, class_names, start, stop, samplerate, hop_samples, total_frames, min_duration):
     start_sec = start / samplerate
     stop_sec = stop / samplerate
 
+    if isinstance(annotations, AnnotationIndex):
+        annotations = annotations.between(start_sec, stop_sec)
     labels = np.zeros((total_frames, len(class_names)), dtype=np.float32)
     for row in annotations.itertuples(index=False):
         if row.name not in class_names:
@@ -978,6 +1008,7 @@ class AudioDirGenerator(Dataset):
         else:
             self.annotations = []
 
+        self.label_indexes = [AnnotationIndex(table, self.min_annotation_duration_s) for table in self.annotations]
         self.num_classes = len(self.class_names)
         nb_samples_in_file = []
         samplerate_per_file = []
@@ -1078,7 +1109,7 @@ class AudioDirGenerator(Dataset):
         total_frames = _label_frame_count(self.num_time_steps, hop_samples)
         target_length = _label_frame_count(input_length, hop_samples)
         labels = dense_targets(
-            self.annotations[file_idx], self.class_names, start, stop, samplerate, hop_samples,
+            self.label_indexes[file_idx], self.class_names, start, stop, samplerate, hop_samples,
             total_frames, self.min_annotation_duration_s,
         )
         return labels, target_length
@@ -1108,6 +1139,56 @@ class AudioDirGenerator(Dataset):
         )
 
 
+def _sample_ranges(starts, lengths, rate):
+    """Coalesce adjacent and overlapping chunks without including unreviewed gaps."""
+    ranges = []
+    for start, length in zip(starts, lengths, strict=True):
+        end = int(start + length)
+        if ranges and start <= ranges[-1][1]:
+            ranges[-1][1] = max(ranges[-1][1], end)
+        else:
+            ranges.append([int(start), end, int(rate)])
+    return ranges
+
+
+def recording_key(path, root):
+    root = Path(root).resolve()
+    if root.is_file() or _is_zarr_store_path(root):
+        root = root.parent
+    return Path(os.path.relpath(Path(path).resolve(), root)).as_posix()
+
+
+def scan_recordings(data_dir, *, audio_files=None, audio_dataset=None, data_samplerate_hz=None):
+    """Read each unique audio header and annotation table once per dataset."""
+    if audio_files is not None:
+        tables = {}
+    elif data_dir is not None:
+        root = Path(data_dir).expanduser()
+        audio_files = iter_audio_candidate_paths(root)
+        if root.is_file() or _is_zarr_store_path(root):
+            sources = _paired_annotation_files(root)
+        else:
+            sources = [path for path in audio_files if path.suffix.lower() in {".csv", ".json"}]
+        tables = _read_annotation_tables(sources)
+        audio_files.extend(_audio_files_from_filepath_annotations(tables))
+    else:
+        raise ValueError("Need to provide either audio_files or data_dir, both were None.")
+
+    recordings = {}
+    seen = set()
+    for path in map(Path, audio_files):
+        key = path.expanduser().resolve()
+        if key in seen or path.suffix.lower() in {".csv", ".json"}:
+            continue
+        seen.add(key)
+        try:
+            recordings[path] = audio_file_info(path, audio_dataset=audio_dataset, data_samplerate_hz=data_samplerate_hz)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            if _paired_annotation_files(path):
+                raise ValueError(f"Cannot read annotated recording '{path}': {exc}") from exc
+    return recordings, tables
+
+
 class AudioDirDataModule(L.LightningDataModule):
     def __init__(
         self,
@@ -1131,9 +1212,11 @@ class AudioDirDataModule(L.LightningDataModule):
         audio_dataset: str | None = None,
         data_samplerate_hz: float | None = None,
         split_seed: int | None = None,
+        saved_splits: dict | None = None,
+        recording_index=None,
     ):
         super().__init__()
-        self.save_hyperparameters()
+        self.save_hyperparameters(ignore=["recording_index", "saved_splits"])
 
         self.batch_size = int(batch_size)
         self.num_time_steps = int(num_time_steps)
@@ -1156,24 +1239,12 @@ class AudioDirDataModule(L.LightningDataModule):
         if self.val_ratio < 0 or self.test_ratio < 0 or self.train_ratio <= 0:
             raise ValueError("val_ratio and test_ratio must be non-negative and sum to less than 1.")
 
-        if audio_files is not None:
-            all_files = audio_files
-            annotation_tables = {}
-        elif data_dir is not None:
-            self.data_dir = Path(self.data_dir)
-            if self.data_dir.is_file() or _is_zarr_store_path(self.data_dir):
-                all_files = [self.data_dir]
-                annotation_files = _paired_annotation_files(self.data_dir)
-            else:
-                all_files = iter_audio_candidate_paths(self.data_dir)
-                annotation_files = sorted(path for path in all_files if path.suffix.lower() in {".csv", ".json"})
-            annotation_tables = _read_annotation_tables(annotation_files)
-            all_files = [*all_files, *_audio_files_from_filepath_annotations(annotation_tables)]
-        else:
-            raise ValueError("Need to provide either audio_files or data_dir, both were None.")
-
+        recordings, annotation_tables = recording_index or scan_recordings(
+            data_dir, audio_files=audio_files, audio_dataset=audio_dataset, data_samplerate_hz=data_samplerate_hz
+        )
         self.all_audio_files = []
         self.annotated_audio_files = []
+        self.reference_paths = set()
         self.annotation_files = []
         self.annotations = []
         self.annotation_intervals_samples = []
@@ -1185,29 +1256,14 @@ class AudioDirDataModule(L.LightningDataModule):
         available_class_names = set()
         event_label_evidence: dict[str, bool] = {}
         channel_counts = []
-        seen_audio_files = set()
-        for audio_file in all_files:
-            audio_file = Path(audio_file)
+        for audio_file, source_info in recordings.items():
             audio_file_key = audio_file.expanduser().resolve()
-            if audio_file_key in seen_audio_files:
-                continue
-            try:
-                source_info = audio_file_info(
-                    audio_file,
-                    audio_dataset=self.audio_dataset,
-                    data_samplerate_hz=self.data_samplerate_hz,
-                )
-            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
-                if audio_file.suffix.lower() not in {".csv", ".json"} and _paired_annotation_files(audio_file):
-                    raise ValueError(f"Cannot read annotated recording '{audio_file}': {exc}") from exc
-                continue
             source_samplerate = int(source_info["samplerate"])
             samplerate = int(self.target_samplerate or source_samplerate)
             info = dict(source_info)
             if samplerate != source_samplerate:
                 info["frames"] = _resampled_sample_count(int(source_info["frames"]), source_samplerate, samplerate)
                 info["samplerate"] = samplerate
-            seen_audio_files.add(audio_file_key)
             self.source_audio_file_info_by_path[audio_file_key] = source_info
             self.audio_file_info_by_path[audio_file_key] = info
             self.source_samplerates.add(source_samplerate)
@@ -1216,6 +1272,7 @@ class AudioDirDataModule(L.LightningDataModule):
             annotation_result = _collect_annotations_for_audio(audio_file, annotation_tables)
             if annotation_result is not None:
                 annot_files, annotations = annotation_result
+                self.reference_paths.update(path.resolve() for path in annot_files)
                 required = {"start_seconds", "stop_seconds", "name"}
                 if not required.issubset(annotations.columns):
                     raise ValueError(f"Missing annotation columns in {annot_files[0]}: {sorted(required - set(annotations.columns))}")
@@ -1280,7 +1337,9 @@ class AudioDirDataModule(L.LightningDataModule):
         )
         self.num_classes = len(self.class_names)
         self.subsets = {}
-        if self.annotated_audio_files:
+        if saved_splits is not None:
+            self._restore_splits(saved_splits)
+        elif self.annotated_audio_files:
             if self.split_within_files:
                 self._build_within_file_subsets()
             else:
@@ -1309,6 +1368,58 @@ class AudioDirDataModule(L.LightningDataModule):
                     "chunk_starts": [],
                     "chunk_input_lengths": [],
                 }
+
+    def split_manifest(self):
+        manifest = {}
+        for name, subset in self.subsets.items():
+            manifest[name] = {}
+            for path, starts, lengths in zip(
+                subset["audio"], subset["chunk_starts"], subset["chunk_input_lengths"], strict=True
+            ):
+                rate = self.audio_file_info_by_path[path.resolve()]["samplerate"]
+                manifest[name][recording_key(path, self.data_dir)] = _sample_ranges(starts, lengths, rate)
+        return manifest
+
+    def _restore_splits(self, manifest):
+        files = {recording_key(path, self.data_dir): i for i, path in enumerate(self.annotated_audio_files)}
+        for name, recordings in manifest.items():
+            subset = {"audio": [], "annotations": [], "annotation_tables": [], "chunk_starts": [], "chunk_input_lengths": []}
+            self.subsets[name] = subset
+            for key, ranges in recordings.items():
+                if key not in files:
+                    raise ValueError(f"Missing annotated recording from the saved {name} split: {key}")
+                i = files[key]
+                path = self.annotated_audio_files[i]
+                info = self.audio_file_info_by_path[path.resolve()]
+                rate = int(info["samplerate"])
+                intervals = [(round(a * rate / sr), round(b * rate / sr)) for a, b, sr in ranges]
+                reviewed = self.annotation_intervals_samples[i]
+                if any(b <= a or not any(lo <= a and b <= hi for lo, hi in reviewed) for a, b in intervals):
+                    raise ValueError(f"Recording no longer matches the saved {name} split: {key}")
+                starts, lengths = _chunk_starts_and_lengths_for_intervals(intervals, self.num_time_steps, self.chunk_stride)
+                subset["audio"].append(path)
+                subset["annotations"].append(self.annotation_files[i])
+                subset["annotation_tables"].append(
+                    _annotations_clipped_to_intervals(self.annotations[i], [(a / rate, b / rate) for a, b in intervals])
+                )
+                subset["chunk_starts"].append(starts)
+                subset["chunk_input_lengths"].append(lengths)
+
+    def reviewed_intervals(self, stage):
+        if stage is None or stage == "predict":
+            intervals = {}
+            for path, ranges in zip(self.annotated_audio_files, self.annotation_intervals_samples, strict=True):
+                rate = self.audio_file_info_by_path[path.resolve()]["samplerate"]
+                intervals[path.resolve()] = [(a / rate, b / rate) for a, b in ranges]
+            return intervals
+        subset = self.subsets[stage]
+        intervals = {}
+        for path, starts, lengths in zip(
+            subset["audio"], subset["chunk_starts"], subset["chunk_input_lengths"], strict=True
+        ):
+            rate = self.audio_file_info_by_path[path.resolve()]["samplerate"]
+            intervals[path.resolve()] = [(a / rate, b / rate) for a, b, _ in _sample_ranges(starts, lengths, rate)]
+        return intervals
 
     def _build_within_file_subsets(self) -> None:
         self.subsets = {
@@ -1480,6 +1591,7 @@ class AudioDirDataModule(L.LightningDataModule):
             annotation_tables = dataset.annotations
             audio_files = dataset.audio_files
 
+        dataset.intervals_by_audio = self.reviewed_intervals(stage)
         dataset.annotation_files_by_audio = {
             Path(audio_file).expanduser().resolve(): annotation_file
             for audio_file, annotation_file in zip(audio_files, annotation_files, strict=True)

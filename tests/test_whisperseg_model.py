@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
+import pytest
 import soundfile as sf
 import torch
 
@@ -94,6 +95,28 @@ def test_eval_segmenter_streams_features_in_batches(monkeypatch):
     assert metadata == [(0, float(index), None, 1.0) for index in range(5)]
     assert pending == 0
     assert max_pending == 2
+
+
+def test_prediction_fails_if_generation_fails_on_final_batch(monkeypatch):
+    segmenter = object.__new__(WhisperSegmenter)
+    segmenter.total_spec_columns = 400
+    segmenter.device_list = [torch.device("cpu")]
+
+    def iter_features(*_args, **_kwargs):
+        for index in range(5):
+            yield 0, float(index), np.ones((2, 2), dtype=np.float32), 1.0
+
+    def generate_core(batch, *args):
+        if batch[0][1] == 4.0:
+            raise RuntimeError("Generation failed on final batch")
+        generated_by_thread, thread_id = args[-3:-1]
+        generated_by_thread[thread_id] = ["segment"] * len(batch)
+
+    monkeypatch.setattr(segmenter, "iter_sliced_audio_features", iter_features)
+    monkeypatch.setattr(segmenter, "generate_segment_text_core", generate_core)
+
+    with pytest.raises(RuntimeError, match="Generation failed on final batch"):
+        segmenter.generate_segment_records(np.zeros(5), 1, 0, 0.0025, 1, 2, 128, 1, 1, 1.0, 1.0, None)
 
 
 def test_torch_load_accepts_checkpoint_with_numpy_scalars(tmp_path: Path):

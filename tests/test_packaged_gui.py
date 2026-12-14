@@ -7,13 +7,12 @@ import pytest
 import das.cli as cli
 
 
-@pytest.mark.parametrize("entrypoint", ["das_app_entry.py", "das_pyinstaller_entry.py"])
 @pytest.mark.parametrize("args", [[], ["gui", "recording.wav", "--skip-dialog"]])
-def test_packaged_gui_uses_cli_parser(monkeypatch, entrypoint, args):
+def test_packaged_gui_uses_cli_parser(monkeypatch, args):
     calls = []
     monkeypatch.setattr(cli, "_launch_gui", lambda argv, **kwargs: calls.append(argv) or 0)
     monkeypatch.setattr(sys, "argv", ["DAS", *args])
-    entry = Path(__file__).resolve().parents[1] / "scripts" / entrypoint
+    entry = Path(__file__).resolve().parents[1] / "scripts" / "das_pyinstaller_entry.py"
 
     with pytest.raises(SystemExit) as exit_info:
         runpy.run_path(str(entry), run_name="__main__")
@@ -22,7 +21,6 @@ def test_packaged_gui_uses_cli_parser(monkeypatch, entrypoint, args):
     assert calls == [["das", *args]]
 
 
-@pytest.mark.parametrize("entrypoint", ["das_app_entry.py", "das_pyinstaller_entry.py"])
 @pytest.mark.parametrize(
     "args, expected_output",
     [
@@ -32,13 +30,13 @@ def test_packaged_gui_uses_cli_parser(monkeypatch, entrypoint, args):
         (["predict", "--print-config"], "mode: predict"),
     ],
 )
-def test_packaged_cli_commands(monkeypatch, capsys, entrypoint, args, expected_output):
+def test_packaged_cli_commands(monkeypatch, capsys, args, expected_output):
     def unexpected_gui(*args, **kwargs):
         pytest.fail("CLI command launched the GUI")
 
     monkeypatch.setattr(cli, "_launch_gui", unexpected_gui)
     monkeypatch.setattr(sys, "argv", ["DAS", *args])
-    entry = Path(__file__).resolve().parents[1] / "scripts" / entrypoint
+    entry = Path(__file__).resolve().parents[1] / "scripts" / "das_pyinstaller_entry.py"
 
     with pytest.raises(SystemExit) as exit_info:
         runpy.run_path(str(entry), run_name="__main__")

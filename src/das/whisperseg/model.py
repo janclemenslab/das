@@ -1,6 +1,7 @@
 import os
 import pickle
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -15,9 +16,6 @@ from .audio_utils import WhisperSegFeatureExtractor, get_n_fft_given_sr
 from scipy.stats import mode
 
 from .utils import RATIO_DECODING_TIME_STEP_TO_SPEC_TIME_STEP
-
-import threading
-
 
 WHISPERSEG_CHECKPOINT_KEY = "whisperseg"
 WHISPERSEG_CHECKPOINT_FORMAT = "das_whisperseg.checkpoint"
@@ -283,28 +281,27 @@ class SegmenterBase:
         status_monitor=None,
     ):
         generated_texts_dict = {}
-        all_threads = []
         num_examples_per_thread = int(np.ceil(len(sliced_audios_features) / len(self.device_list)))
-        for thread_id, pos in enumerate(range(0, len(sliced_audios_features), num_examples_per_thread)):
-            t = threading.Thread(
-                target=self.generate_segment_text_core,
-                args=(
-                    sliced_audios_features[pos : pos + num_examples_per_thread],
-                    batch_size,
-                    max_length,
-                    num_beams,
-                    top_k,
-                    top_p,
-                    length_penalty,
-                    generated_texts_dict,
-                    thread_id,
-                    status_monitor if thread_id == 0 else None,  ## pass the status_monitor only to the first thread
-                ),
-            )
-            t.start()
-            all_threads.append(t)
-        for t in all_threads:
-            t.join()
+        with ThreadPoolExecutor(max_workers=len(self.device_list)) as executor:
+            futures = []
+            for thread_id, pos in enumerate(range(0, len(sliced_audios_features), num_examples_per_thread)):
+                futures.append(
+                    executor.submit(
+                        self.generate_segment_text_core,
+                        sliced_audios_features[pos : pos + num_examples_per_thread],
+                        batch_size,
+                        max_length,
+                        num_beams,
+                        top_k,
+                        top_p,
+                        length_penalty,
+                        generated_texts_dict,
+                        thread_id,
+                        status_monitor if thread_id == 0 else None,
+                    )
+                )
+            for future in futures:
+                future.result()
 
         generated_text_list = []
         for thread_id in sorted(list(generated_texts_dict.keys())):
@@ -343,8 +340,9 @@ class SegmenterBase:
     ):
         ## convert generated text to on_offsets
         on_offset_list_of_trial = {}
-        for count, generated_text in enumerate(generated_text_list):
-            trial_id, offset_time, _, duration = sliced_audios_features[count]
+        for generated_text, (trial_id, offset_time, _, _) in zip(
+            generated_text_list, sliced_audios_features, strict=True
+        ):
 
             if trial_id not in on_offset_list_of_trial:
                 on_offset_list_of_trial[trial_id] = []

@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import h5py
 import numpy as np
 
-from .audio_dir import AudioDirDataModule, _read_resampled_audio_chunk, _split_lengths, dense_targets, open_audio_file
+from .audio_dir import AnnotationIndex, AudioDirDataModule, _read_resampled_audio_chunk, _split_lengths, dense_targets, open_audio_file
 
 
 def _split_regions(intervals, fractions, file_split):
@@ -78,6 +78,7 @@ def export_training_package(
             for path, intervals, labels in zip(
                 data.annotated_audio_files, data.annotation_intervals_samples, data.annotations, strict=True
             ):
+                labels = AnnotationIndex(labels, data.min_annotation_duration_s)
                 with closing(open_audio_file(path)) as audio:
                     intervals = [
                         (round(start * rate / audio.samplerate), round(stop * rate / audio.samplerate))
