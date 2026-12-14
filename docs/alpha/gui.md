@@ -49,6 +49,12 @@ The video shows a fly recording with the threshold set to `0.035` and **Min gap*
 
 Click **Save** and keep the suggested `<recording-stem>_annotations.csv` filename to reload the labels automatically with the audio. The CSV records each annotation's `name`, `start_seconds`, and `stop_seconds`. A point has identical start and stop times. **Save channel information** includes the channel in the CSV.
 
+To keep a recovery copy, open **File → Settings…**, check **Autosave annotations every**, and choose an interval in minutes. Autosave is off by default. When enabled, it checks for edits every minute unless you choose another interval.
+
+Autosave starts only after you save an annotation CSV or open a recording with an existing annotation CSV. For example, if you save to `reviewed/song.csv`, DAS writes subsequent edits to `reviewed/song.autosave.csv`. Autosave pauses if you move or delete the original CSV. Click **Save** to update the original or choose a new location.
+
+To recover edits, reopen the recording, click **Import**, select the autosave CSV, and choose **Replace** after reviewing the preview. Click **Save** to keep the restored annotations.
+
 To bring in a label table, click **Import** and select the delimited text file. In the preview, map the name, start, and stop columns. Choose seconds or zero-based samples at the recording's sample rate, then click **Import**. Choose whether to merge the labels with the ones on screen or replace them. Click **Save** to keep the result.
 
 For an ethodrome recording, use **File → Open etho folder**. To save and reopen the assembled recording as a zipped Zarr dataset, use **File → Save dataset** and **File → Load dataset**.
