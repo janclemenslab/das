@@ -6,7 +6,7 @@ Label the syllables in a repeated motif, train a segmentation model, and apply i
 
 Download the [training WAV](_static/examples/birdname_130519_110831.1.wav) and the [prediction WAV](_static/examples/birdname_130519_113526.55.wav). These recordings come from the zebra finch song dataset of Jack Goffinet and colleagues. [Original recordings, CC0](https://doi.org/10.7924/r4gq6zn8w) · [DAS zebra finch annotations](https://doi.org/10.25625/ZXJJJY).
 
-Run `uvx "das>=1"`. Choose **File → Open audio file** and open `birdname_130519_110831.1.wav`. Keep **Use audio rate**, set the spectrogram frequency range to **300–8000 Hz**, and select **Load data**. Go to about **6.6 seconds** to see a motif. Use **W** and **S** to zoom and **E** to hear the visible audio.
+Run `uvx "das>=1"`. Choose **File → Open** and select `birdname_130519_110831.1.wav`. Keep **Use audio rate**, set the spectrogram frequency range to **300–8000 Hz**, and select **Load data**. Go to about **6.6 seconds** to see a motif. Use **W** and **S** to zoom and **E** to hear the visible audio.
 
 ## Label the repeated syllables
 

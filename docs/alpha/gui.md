@@ -2,6 +2,8 @@
 
 Start the GUI with `uvx "das>=1"`, or run `das` if you have installed it. Choose **Open** and select a recording. For a WAV file such as `courtship.wav`, DAS looks for `courtship_annotations.csv` in the same folder. Select **Load data** to open the recording and its annotations. To open it directly with the default settings, run `uvx "das>=1" courtship.wav --skip-dialog`.
 
+For an ethodrome recording, choose **File → Open**. Select the recording folder and click **Open**, or double-click the folder to browse inside and select a specific `*_daq.h5` or `daq.h5` file. DAS opens the folder with that recording selected. Other audio files open individually.
+
 Run `das train` or `das predict` without arguments to open its setup window directly.
 
 ![The DAS startup window. Open in the toolbar opens a recording.](_static/media/workspace.png)
@@ -57,7 +59,7 @@ To recover edits, reopen the recording, click **Import**, select the autosave CS
 
 To bring in a label table, click **Import** and select the delimited text file. In the preview, map the name, start, and stop columns. Choose seconds or zero-based samples at the recording's sample rate, then click **Import**. Choose whether to merge the labels with the ones on screen or replace them. Click **Save** to keep the result.
 
-For an ethodrome recording, use **File → Open etho folder**. To save and reopen the assembled recording as a zipped Zarr dataset, use **File → Save dataset** and **File → Load dataset**.
+To save and reopen the assembled recording as a zipped Zarr dataset, use **File → Save dataset** and **File → Load dataset**.
 
 ## Train a model
 
