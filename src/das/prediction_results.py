@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from tempfile import TemporaryDirectory
 from io import StringIO
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -395,10 +395,16 @@ def write_annotation_file(output_path: Path, annotation: pd.DataFrame, *, merge:
         if "start_seconds" in annotation.columns:
             annotation = annotation.sort_values("start_seconds", kind="stable", ignore_index=True)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=output_path.parent) as temp:
-        staged = Path(temp) / output_path.name
-        annotation.to_csv(staged, index=False)
+    # Some network shares allow files but deny writes inside temporary directories.
+    staged = output_path.with_name(f".das-{uuid4().hex}.tmp")
+    stream = staged.open("xb")
+    try:
+        with stream:
+            annotation.to_csv(stream, index=False)
         staged.replace(output_path)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
 
 
 def _collect_supervised_chunk_outputs(*, model, dataloader, device) -> tuple[list[np.ndarray], list[np.ndarray]]:

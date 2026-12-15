@@ -1,3 +1,4 @@
+import tempfile
 from unittest.mock import Mock
 
 import numpy as np
@@ -31,6 +32,15 @@ def test_preflight_rejects_collisions_and_inputs(tmp_path):
     assert api._pending_prediction_audio_paths(config.copy(output_dir=None), [a, b]) == [a, b]
 
 
+def test_annotation_write_and_merge_without_subfolders(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "mkdtemp", Mock(side_effect=PermissionError("Cannot create subfolders")))
+    destination = tmp_path / "labels.csv"
+    results.write_annotation_file(destination, pd.DataFrame({"start_seconds": [0.2]}))
+    results.write_annotation_file(destination, pd.DataFrame({"start_seconds": [0.1]}), merge=True)
+    assert pd.read_csv(destination).start_seconds.tolist() == [0.1, 0.2]
+    assert list(tmp_path.iterdir()) == [destination]
+
+
 def test_atomic_annotation_write_leaves_original_on_failure(tmp_path, monkeypatch):
     destination = tmp_path / "labels.csv"
     destination.write_text("original")
@@ -38,6 +48,7 @@ def test_atomic_annotation_write_leaves_original_on_failure(tmp_path, monkeypatc
     with pytest.raises(OSError):
         results.write_annotation_file(destination, pd.DataFrame())
     assert destination.read_text() == "original"
+    assert list(tmp_path.iterdir()) == [destination]
 
 
 def test_whisperseg_evaluates_once_against_original_labels(tmp_path, monkeypatch):
