@@ -5,7 +5,7 @@ DAS (Deep Audio Segmenter) helps you annotate sounds in single- and multichannel
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, launch the annotation window with:
 
 ```shell
-uvx "das>=1"
+uvx --refresh --python 3.14 "das>1.0"
 ```
 
 For a first session, follow the [fly song tutorial](quickstart_fly.md) to mark individual pulses and sine bouts, or the [zebra finch tutorial](quickstart_bird.md) to label syllables. Each includes recordings, example annotations, and short videos of the annotation, training, and prediction steps.

@@ -6,7 +6,7 @@ Train a model to mark two sounds in a courtship recording of *Drosophila melanog
 
 Download the [18-second excerpt](_static/examples/Dmel_male_0-18.wav) and the [full recording](https://github.com/janclemenslab/DAS/releases/download/data/Dmel_male.wav). The excerpt starts at time zero in the full recording. David Stern recorded this male courting a female at HHMI Janelia. [Recording methods](https://doi.org/10.1186/1741-7007-12-38).
 
-Run `uvx "das>=1"`, choose **File → Open**, and select `Dmel_male_0-18.wav`. Keep **Use audio rate**, set the spectrogram frequency range to **50–1000 Hz**, then select **Load data**. Play the displayed audio with **E**. Pulses appear as sharp peaks in the waveform. Sine song forms a sustained low-frequency band in the spectrogram.
+Run `uvx --refresh --python 3.14 "das>1.0"`, choose **File → Open**, and select `Dmel_male_0-18.wav`. Keep **Use audio rate**, set the spectrogram frequency range to **50–1000 Hz**, then select **Load data**. Play the displayed audio with **E**. Pulses appear as sharp peaks in the waveform. Sine song forms a sustained low-frequency band in the spectrogram.
 
 ## Mark pulses and sine bouts
 

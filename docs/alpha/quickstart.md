@@ -3,16 +3,16 @@
 DAS 1.0 includes the xarray-behave 1.0 annotation GUI. With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, open the annotation GUI on macOS, Linux, or Windows with this command. uv sets up the environment on first use.
 
 ```shell
-uvx "das>=1"
+uvx --refresh --python 3.14 "das>1.0"
 ```
 
-DAS 1.0 requires Python 3.12 or newer. The version requirement lets uv select a compatible Python without falling back to an older DAS release.
+This command uses Python 3.14 and asks uv to refresh its cache before selecting a DAS release newer than 1.0. DAS supports Python 3.12 and newer.
 
-To open a recording directly, run `uvx "das>=1" recording.wav`. To check the version, run `uvx "das>=1" version`. See the [GUI guide](gui.md) for annotation and model training from the menus.
+To open a recording directly, run `uvx --refresh --python 3.14 "das>1.0" recording.wav`. To check the version, run `uvx --refresh --python 3.14 "das>1.0" version`. See the [GUI guide](gui.md) for annotation and model training from the menus.
 
 ## Install the `das` command
 
-The examples below use `das`. To make that command available in your terminal, run the following once. You can also use `uvx "das>=1"` wherever an example starts with `das`.
+The examples below use `das`. To make that command available in your terminal, run the following once. You can also use `uvx --refresh --python 3.14 "das>1.0"` wherever an example starts with `das`.
 
 ```shell
 uv tool install "das>=1"

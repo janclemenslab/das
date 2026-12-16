@@ -1,6 +1,6 @@
 # Annotate recordings in the GUI
 
-Start the GUI with `uvx "das>=1"`, or run `das` if you have installed it. Choose **Open** and select a recording. For a WAV file such as `courtship.wav`, DAS looks for `courtship_annotations.csv` in the same folder. Select **Load data** to open the recording and its annotations. To open it directly with the default settings, run `uvx "das>=1" courtship.wav --skip-dialog`.
+Start the GUI with `uvx --refresh --python 3.14 "das>1.0"`, or run `das` if you have installed it. Choose **Open** and select a recording. For a WAV file such as `courtship.wav`, DAS looks for `courtship_annotations.csv` in the same folder. Select **Load data** to open the recording and its annotations. To open it directly with the default settings, run `uvx --refresh --python 3.14 "das>1.0" courtship.wav --skip-dialog`.
 
 For an ethodrome recording, choose **File → Open**. Select the recording folder and click **Open**, or double-click the folder to browse inside and select a specific `*_daq.h5` or `daq.h5` file. DAS opens the folder with that recording selected. Other audio files open individually.
 

@@ -9,10 +9,10 @@ Follow the [fly song tutorial](https://janclemenslab.org/das/quickstart_fly.html
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, the recommended launcher for the DAS 1.0 annotation GUI on macOS, Linux, and Windows is:
 
 ```shell
-uvx "das>=1"
+uvx --refresh --python 3.14 "das>1.0"
 ```
 
-uv manages the environment automatically. DAS 1.0 requires Python 3.12 or newer. Check the installed version with `uvx "das>=1" version`. For a persistent `das` command or a named conda environment, see the [quickstart](https://janclemenslab.org/das/quickstart.html).
+uv manages the environment automatically. DAS 1.0 requires Python 3.12 or newer. Check the installed version with `uvx --refresh --python 3.14 "das>1.0" version`. For a persistent `das` command or a named conda environment, see the [quickstart](https://janclemenslab.org/das/quickstart.html).
 
 ## Development
 
