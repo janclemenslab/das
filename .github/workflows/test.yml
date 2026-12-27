@@ -49,7 +49,9 @@ jobs:
       - name: Build and install DAS
         run: |
           uv build --wheel
-          uv pip install "$(find dist -name 'das-*.whl' -print -quit)" pytest --torch-backend=auto
+          # The Windows 2.16.0 CPU wheel fails to load torch._C in this Conda environment.
+          uv pip install "$(find dist -name 'das-*.whl' -print -quit)" pytest --torch-backend=auto \
+            "torch!=2.16.0+cpu; sys_platform == 'win32'"
 
       - name: Run tests
         run: pytest -q
