@@ -70,6 +70,7 @@ def test_published_legacy_model(tmp_path, group, tag, name):
         logits, lengths = model(inputs)
     expected = json.loads(REFERENCES.read_text())[name]
     assert runtime["class_names"] == expected["class_names"]
+    assert logits.device == lengths.device == inputs.device
     assert lengths.tolist() == [width, width]
     rows = np.linspace(0, width - 1, 7, dtype=int)
     torch.testing.assert_close(logits.softmax(-1)[:, rows], torch.tensor(expected["probabilities"]), rtol=2e-4, atol=2e-5)
@@ -99,6 +100,13 @@ def test_legacy_keras_archive(tmp_path, monkeypatch):
     (tmp_path / "example_params.yaml").write_text(yaml.safe_dump({
         "nb_hist": 64, "stride": 64, "samplerate_x_Hz": 1000, "class_names": ["noise", "call"],
     }))
+
+    waveform = torch.zeros(1, 1, 64)
+    # Exercise a non-CPU Keras device scope even on runners without a GPU.
+    with keras.device("meta"), torch.inference_mode():
+        predictor, _ = load_legacy_predictor(str(source))
+        logits, lengths = predictor(waveform)
+    assert logits.device == lengths.device == waveform.device
 
     audio = tmp_path / "audio.wav"
     sf.write(audio, np.zeros(192, dtype=np.float32), 1000)

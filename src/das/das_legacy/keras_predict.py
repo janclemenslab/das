@@ -15,7 +15,11 @@ class _KerasProbabilityModel(nn.Module):
         self.model = model
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        probabilities = self.model(inputs, training=False)
+        import keras
+
+        # Keras otherwise uses its default device, even for CPU inputs.
+        with keras.device(str(inputs.device)):
+            probabilities = self.model(inputs, training=False)
         if probabilities.ndim != 3 or probabilities.shape[1] != inputs.shape[1]:
             raise ValueError("Legacy DAS inference requires one prediction per audio sample.")
         # DAS postprocessing applies softmax to model outputs.
@@ -31,7 +35,9 @@ def load_keras_model(model_path: Path, params: dict) -> tuple[nn.Module, dict, i
 
     from .keras_models.loading import load_model
 
-    model = load_model(model_path, params)
+    # Match the native Torch loader; Lightning moves the model to the requested device.
+    with keras.device("cpu"):
+        model = load_model(model_path, params)
     input_shape, output_shape = model.input_shape, model.output_shape
     if len(input_shape) != 3 or len(output_shape) != 3:
         raise ValueError("Legacy DAS inference requires a waveform input and one prediction per audio sample.")
