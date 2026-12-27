@@ -8,10 +8,10 @@ import lightning as L
 import numpy as np
 import torch
 import torch.nn.functional as F
-import yaml
 from scipy.signal import get_window
 from torch import nn
 
+from .._params_yaml import load_params_yaml
 from ..models.tcn import TemporalConvNet
 
 
@@ -52,10 +52,7 @@ def load_legacy_params(trunk: str | Path) -> dict:
     trunk = Path(trunk)
     params_path = trunk if trunk.suffix.lower() == ".yaml" else trunk.with_name(f"{trunk.name}_params.yaml")
     with params_path.open("r") as handle:
-        try:
-            params = yaml.unsafe_load(handle)
-        except AttributeError:
-            params = yaml.load(handle, Loader=yaml.FullLoader)
+        params = load_params_yaml(handle)
     if not isinstance(params, dict):
         raise ValueError(f"Expected legacy params in '{params_path}' to deserialize to a dictionary.")
     return params
