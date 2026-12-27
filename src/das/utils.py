@@ -8,6 +8,8 @@ import h5py
 import scipy.signal
 from typing import Callable, Dict, Any, List, Optional, Tuple
 
+from ._params_yaml import load_params_yaml
+
 
 def save_h5(filename: str, data: Dict[str, Any]) -> None:
     """Save nested data with flammkuchen on current NumPy versions."""
@@ -58,6 +60,19 @@ def load_model_and_params(model_save_name, model_dict=None, custom_objects=None)
     )
 
 
+def _plain_params(value):
+    """Convert NumPy metadata to ordinary data before writing YAML."""
+    if isinstance(value, np.ndarray):
+        return _plain_params(value.tolist())
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, dict):
+        return {_plain_params(key): _plain_params(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_params(item) for item in value]
+    return value
+
+
 def save_params(params: Dict[str, Any], file_trunk: str, params_ext: str = "_params.yaml"):
     """Save model/training parameters to yaml.
 
@@ -67,7 +82,7 @@ def save_params(params: Dict[str, Any], file_trunk: str, params_ext: str = "_par
         params_ext (str, optional): [description]. Defaults to '_params.yaml'.
     """
     with open(file_trunk + params_ext, "w") as f:
-        yaml.dump(params, f)
+        yaml.safe_dump(_plain_params(params), f)
 
 
 def load_params(file_trunk: str, params_ext: str = "_params.yaml") -> Dict[str, Any]:
@@ -82,10 +97,7 @@ def load_params(file_trunk: str, params_ext: str = "_params.yaml") -> Dict[str, 
     """
     filename = _download_if_url(file_trunk + params_ext)
     with open(filename, "r") as f:
-        try:
-            params = yaml.unsafe_load(f)
-        except AttributeError:
-            params = yaml.load(f, Loader=yaml.FullLoader)
+        params = load_params_yaml(f)
     return params
 
 

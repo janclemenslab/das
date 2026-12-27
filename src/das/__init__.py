@@ -7,7 +7,7 @@ import sys
 # DAS ships against PyTorch in this repository, so keep that as the default.
 os.environ.setdefault("KERAS_BACKEND", "torch")
 
-__version__ = "0.33.2"
+__version__ = "0.33.3"
 
 # Preserve the import paths exposed by the TensorFlow-backed releases.
 from . import io, models, npy_dir
